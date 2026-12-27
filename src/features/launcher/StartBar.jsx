@@ -28,12 +28,17 @@ const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
 
 function Chord({ keys }) {
   if (typeof keys === 'string') return keys;
-  return keys.map((key, i) => (
-    <React.Fragment key={key}>
-      {i > 0 && '+'}
-      {key === 'click' ? key : <kbd>{key}</kbd>}
-    </React.Fragment>
-  ));
+  // Unbroken: on a narrow phone a line may end between chords, not inside one.
+  return (
+    <span className="whitespace-nowrap">
+      {keys.map((key, i) => (
+        <React.Fragment key={key}>
+          {i > 0 && '+'}
+          {key === 'click' ? key : <kbd>{key}</kbd>}
+        </React.Fragment>
+      ))}
+    </span>
+  );
 }
 
 /**
