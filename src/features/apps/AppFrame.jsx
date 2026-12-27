@@ -1,5 +1,8 @@
-import React, { createContext, useContext, useMemo } from 'react';
+import React, { createContext, useContext, useMemo, useRef } from 'react';
 import { AppConsole } from './AppConsole.jsx';
+import { AppHeader } from '../../components/AppHeader.jsx';
+import { useDialogFocus } from '../../hooks/useDialogFocus.js';
+import { isHexColor, readableText } from '../../services/theme.js';
 
 /**
  * The shell every app renders inside.
@@ -20,7 +23,7 @@ export const useApp = () => useContext(AppContext);
  * @param {string}   props.appId       - id from config/apps.js
  * @param {string}   props.title
  * @param {string}   [props.subtitle]
- * @param {React.ReactNode} [props.toolbar]  - right-aligned header controls
+ * @param {React.ReactNode} [props.toolbar]  - header actions; see AppHeader for overflow
  * @param {React.ReactNode} [props.sidebar]  - collapses below the md breakpoint
  * @param {object}   [props.console]   - { intro, suggestions, handler }
  */
@@ -34,10 +37,12 @@ export function AppFrame({
   console: consoleConfig,
 }) {
   const value = useMemo(() => ({ appId, title }), [appId, title]);
+  const frameRef = useRef(null);
 
   return (
     <AppContext.Provider value={value}>
       <div
+        ref={frameRef}
         data-app-frame={appId}
         className="w-full h-full flex flex-col overflow-hidden text-[13px]"
         style={{
@@ -48,34 +53,24 @@ export function AppFrame({
           color: 'var(--theme-text)',
         }}
       >
-        <header
-          className="flex items-center gap-3 px-3 py-2 shrink-0 border-b"
-          style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-surface-alt)' }}
-        >
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold truncate leading-tight">{title}</div>
-            {subtitle && (
-              <div className="text-[11px] truncate" style={{ color: 'var(--theme-text-muted)' }}>
-                {subtitle}
-              </div>
-            )}
-          </div>
-          {toolbar && <div className="flex items-center gap-1.5 shrink-0">{toolbar}</div>}
-        </header>
+        <AppHeader title={title} subtitle={subtitle} actions={toolbar} />
 
         <div className="flex-1 min-h-0 flex app-body">
           {sidebar && (
-            <aside
+            <div
+              role="group"
+              aria-label={`${title} sidebar`}
               className="app-sidebar shrink-0 overflow-y-auto border-r"
               style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-surface-alt)' }}
             >
               {sidebar}
-            </aside>
+            </div>
           )}
-          <main className="flex-1 min-w-0 overflow-y-auto">{children}</main>
+          {/* Not a <main>: the desktop is that, and each window is a region in it. */}
+          <div className="flex-1 min-w-0 overflow-y-auto">{children}</div>
         </div>
 
-        <AppConsole appId={appId} appTitle={title} {...(consoleConfig || {})} />
+        <AppConsole frameRef={frameRef} appId={appId} appTitle={title} {...(consoleConfig || {})} />
       </div>
     </AppContext.Provider>
   );
@@ -91,19 +86,23 @@ export function AppFrame({
  * context and the console — and leaves their layout alone.
  */
 export function withConsole(Component, { appId, title, console: consoleConfig }) {
-  const Wrapped = (props) => (
-    <div
-      data-app-frame={appId}
-      data-app-surface
-      className="w-full h-full flex flex-col overflow-hidden"
-      style={{ containerType: 'inline-size', backgroundColor: 'var(--theme-surface)', color: 'var(--theme-text)' }}
-    >
-      <div className="flex-1 min-h-0 overflow-auto">
-        <Component {...props} />
+  const Wrapped = (props) => {
+    const frameRef = useRef(null);
+    return (
+      <div
+        ref={frameRef}
+        data-app-frame={appId}
+        data-app-surface
+        className="w-full h-full flex flex-col overflow-hidden"
+        style={{ containerType: 'inline-size', backgroundColor: 'var(--theme-surface)', color: 'var(--theme-text)' }}
+      >
+        <div className="flex-1 min-h-0 overflow-auto">
+          <Component {...props} />
+        </div>
+        <AppConsole frameRef={frameRef} appId={appId} appTitle={title} {...(consoleConfig || {})} />
       </div>
-      <AppConsole appId={appId} appTitle={title} {...(consoleConfig || {})} />
-    </div>
-  );
+    );
+  };
   Wrapped.displayName = `withConsole(${Component.displayName || Component.name || appId})`;
   return Wrapped;
 }
@@ -142,10 +141,12 @@ export function Button({ variant = 'default', active = false, className = '', st
       borderColor: 'var(--theme-accent)',
     },
     ghost: { backgroundColor: 'transparent', color: 'var(--theme-text)', borderColor: 'transparent' },
-    danger: { backgroundColor: 'transparent', color: 'var(--theme-danger)', borderColor: 'var(--theme-danger)' },
+    danger: { backgroundColor: 'transparent', color: 'var(--theme-danger-ink)', borderColor: 'var(--theme-danger)' },
   };
   return (
     <button
+      data-btn=""
+      data-accent-fill={variant === 'accent' || (variant === 'default' && active) || undefined}
       className={`${base} ${className}`}
       style={{ borderRadius: 'var(--theme-radius-sm)', ...variants[variant], ...style }}
       {...rest}
@@ -155,8 +156,20 @@ export function Button({ variant = 'default', active = false, className = '', st
 
 /** A bordered surface used for cards, rows and panels. */
 export function Card({ children, className = '', accent = false, style, ...rest }) {
+  // A card that can be clicked has to be reachable and pressable without a mouse.
+  const press = rest.onClick ? {
+    role: 'button',
+    tabIndex: 0,
+    'aria-current': accent || undefined,
+    onKeyDown: (e) => {
+      if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      rest.onClick(e);
+    },
+  } : null;
   return (
     <div
+      {...press}
       className={`border ${className}`}
       style={{
         borderColor: accent ? 'var(--theme-accent)' : 'var(--theme-border)',
@@ -204,11 +217,15 @@ export function Meter({ value, max = 100, tone = 'accent' }) {
 
 /** A selectable row in a list. */
 export function Row({ selected = false, className = '', style, ...rest }) {
+  // Some rows only display something; those are not buttons.
+  const pressable = Boolean(rest.onClick);
   return (
     <div
-      role="button"
-      tabIndex={0}
-      className={`px-3 py-2 cursor-pointer border-l-2 transition-colors app-row ${className}`}
+      data-row=""
+      role={pressable ? 'button' : undefined}
+      tabIndex={pressable ? 0 : undefined}
+      aria-current={(pressable && selected) || undefined}
+      className={`px-3 py-2 ${pressable ? 'cursor-pointer app-row' : ''} border-l-2 transition-colors ${className}`}
       style={{
         borderLeftColor: selected ? 'var(--theme-accent)' : 'transparent',
         backgroundColor: selected ? 'var(--theme-accent-soft)' : 'transparent',
@@ -216,6 +233,8 @@ export function Row({ selected = false, className = '', style, ...rest }) {
         ...style,
       }}
       onKeyDown={(e) => {
+        // Enter on a button inside the row belongs to that button.
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); rest.onClick?.(e); }
       }}
       {...rest}
@@ -227,6 +246,7 @@ export function Row({ selected = false, className = '', style, ...rest }) {
 export function Input({ className = '', style, ...rest }) {
   return (
     <input
+      aria-label={rest.placeholder}
       className={`px-2 py-1.5 text-[12px] border w-full outline-none ${className}`}
       style={{
         backgroundColor: 'var(--theme-surface-alt)',
@@ -244,9 +264,9 @@ export function Input({ className = '', style, ...rest }) {
 export function Tag({ children, tone = 'default' }) {
   const tones = {
     default: { bg: 'var(--theme-surface-alt)', fg: 'var(--theme-text-muted)' },
-    accent: { bg: 'var(--theme-accent-soft)', fg: 'var(--theme-accent)' },
-    success: { bg: 'var(--theme-surface-alt)', fg: 'var(--theme-success)' },
-    danger: { bg: 'var(--theme-surface-alt)', fg: 'var(--theme-danger)' },
+    accent: { bg: 'var(--theme-accent-soft)', fg: 'var(--theme-accent-ink)' },
+    success: { bg: 'var(--theme-surface-alt)', fg: 'var(--theme-success-ink)' },
+    danger: { bg: 'var(--theme-surface-alt)', fg: 'var(--theme-danger-ink)' },
   };
   const t = tones[tone] || tones.default;
   return (
@@ -259,12 +279,18 @@ export function Tag({ children, tone = 'default' }) {
   );
 }
 
-/** A person's avatar chip. */
-export function Avatar({ person, size = 24 }) {
+/** A person's avatar chip. `decorative` when their name is written beside it. */
+export function Avatar({ person, size = 24, decorative = false }) {
+  // "You" wears the accent; everyone else has a colour of their own.
+  const ink = isHexColor(person.color) ? readableText(person.color) : 'var(--theme-accent-text)';
   return (
     <span
-      className="grid place-items-center font-semibold text-white shrink-0"
+      role={decorative ? undefined : 'img'}
+      aria-label={decorative ? undefined : person.name}
+      aria-hidden={decorative || undefined}
+      className="grid place-items-center font-semibold shrink-0"
       style={{
+        color: ink,
         width: size,
         height: size,
         fontSize: size * 0.38,
@@ -279,12 +305,14 @@ export function Avatar({ person, size = 24 }) {
 }
 
 /** Mutually exclusive options rendered as one control. */
-export function Segmented({ options, value, onChange, className = '' }) {
+export function Segmented({ options, value, onChange, className = '', label: groupLabel }) {
   return (
     <div
       className={`inline-flex p-0.5 ${className}`}
       style={{ backgroundColor: 'var(--theme-surface-alt)', borderRadius: 'var(--theme-radius-sm)' }}
-      role="tablist"
+      role="group"
+      aria-label={groupLabel}
+      data-segmented=""
     >
       {options.map((o) => {
         const val = typeof o === 'string' ? o : o.value;
@@ -293,8 +321,9 @@ export function Segmented({ options, value, onChange, className = '' }) {
         return (
           <button
             key={val}
-            role="tab"
-            aria-selected={active}
+            type="button"
+            aria-pressed={active}
+            data-accent-fill={active || undefined}
             onClick={() => onChange(val)}
             className="px-2 py-1 text-[11px] font-medium capitalize transition-colors"
             style={{
@@ -395,9 +424,23 @@ export const Kbd = ({ children }) => (
 /** A centred panel over the app, for compose windows and confirmations. */
 export function Modal({ open, title, onClose, children, footer }) {
   if (!open) return null;
+  return <ModalSheet title={title} onClose={onClose} footer={footer}>{children}</ModalSheet>;
+}
+
+/** Mounted only while open, so its focus handling lives exactly that long. */
+function ModalSheet({ title, onClose, children, footer }) {
+  const ref = useRef(null);
+  const onKeyDown = useDialogFocus(ref, { onClose, name: title || 'the dialog' });
   return (
     <div className="absolute inset-0 z-20 grid place-items-center p-4" style={{ backgroundColor: 'var(--theme-overlay)' }}>
       <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title || 'Dialog'}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        data-popup
         className="w-full max-w-md border overflow-hidden"
         style={{
           backgroundColor: 'var(--theme-surface)',

@@ -36,8 +36,49 @@ export const halfRects = (view) => ({
 
 export const quadRects = (view) => [qb(0, view), qb(1, view), qb(2, view), qb(3, view)];
 
-export const ghostFromPoint = (w, p, view) => {
-  const nx = Math.max(0, Math.min(p.x - w.b.w/2, view.w - w.b.w));
-  const ny = Math.max(TB, Math.min(p.y - 20, view.h - w.b.h));
-  return { x: nx, y: ny, w: w.b.w, h: w.b.h };
+/** How much of a floating window stays on screen, however far off it is put. */
+export const KEEP_ON_SCREEN = 32;
+
+/**
+ * A floating window may hang off the sides and the bottom. It may not leave
+ * altogether, nor go up under the taskbar, where its title bar could not be had.
+ */
+export const keepReachable = (b, view) => ({
+  ...b,
+  x: Math.max(KEEP_ON_SCREEN - b.w, Math.min(b.x, view.w - KEEP_ON_SCREEN)),
+  y: Math.max(TB, Math.min(b.y, view.h - KEEP_ON_SCREEN)),
+});
+
+/** A window dropped with the middle of its title bar at `p`. */
+export const ghostFromPoint = (w, p, view) =>
+  keepReachable({ x: p.x - w.b.w / 2, y: p.y - 20, w: w.b.w, h: w.b.h }, view);
+
+/** Keep a rectangle wholly on screen below the taskbar, shrinking it if it must. */
+export const clampToView = (b, view) => {
+  const w = Math.min(b.w, view.w);
+  const h = Math.min(b.h, Math.max(0, view.h - TB));
+  return {
+    x: Math.max(0, Math.min(b.x, view.w - w)),
+    y: Math.max(TB, Math.min(b.y, view.h - h)),
+    w,
+    h,
+  };
+};
+
+export const isWhollyOnScreen = (b, view) =>
+  b.x >= 0 && b.y >= TB && b.x + b.w <= view.w && b.y + b.h <= view.h;
+
+/**
+ * For changes that are not the user moving a window (the screen resizing, a
+ * keyboard resize): one that was wholly on screen stays so, and one hung off an
+ * edge is left where it is.
+ */
+export const refit = (next, was, from, to) =>
+  (isWhollyOnScreen(was, from) ? clampToView(next, to) : keepReachable(next, to));
+
+/** The middle of the screen below the taskbar, shrunk only if larger than it. */
+export const centerInView = (b, view) => {
+  const w = Math.min(b.w, view.w);
+  const h = Math.min(b.h, Math.max(0, view.h - TB));
+  return { x: Math.round((view.w - w) / 2), y: Math.round(TB + (view.h - TB - h) / 2), w, h };
 };

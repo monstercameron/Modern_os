@@ -1,14 +1,20 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Folder, FileText, FileCode, Image as ImageIcon, Table, Cloud, MapPin, Play,
   Grid3x3, List, ArrowUpDown, Pause, Search, Timer, Flag, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import {
   AppFrame, Button, Card, Row, Input, Tag, Muted, Empty, SectionTitle,
-  Stat, Meter, Segmented, Sparkline, Field, Toggle, Kbd,
+  Stat, Meter, Segmented, Sparkline, Field, Toggle, Kbd, Modal,
 } from './AppFrame.jsx';
-import { FILES, WEATHER, NEWS, DB_TABLES } from './demoData.js';
+import { WEATHER, NEWS, DB_TABLES } from './demoData.js';
+import { useExampleState } from './exampleData.js';
+import { runQuickAction, useIntent } from './intents.js';
+import {
+  ROOTS, SEED_FOLDERS, createEntry, deleteEntry, nameProblem, renameEntry, sampleContents,
+} from './filesModel.js';
 import { store } from '../../kernel/index.js';
+import { useWindowKeys } from '../../hooks/useWindowKeys.js';
 
 /* ----------------------------------------------------------------- Files */
 
@@ -16,14 +22,37 @@ const FILE_ICON = { folder: Folder, code: FileCode, doc: FileText, image: ImageI
 const sizeToKb = (s) => (s.includes('MB') ? parseFloat(s) * 1024 : parseFloat(s) || 0);
 
 export function FilesApp() {
+  const [folders, setFolders] = useExampleState('files', SEED_FOLDERS);
   const [path, setPath] = useState('src');
   const [selected, setSelected] = useState(null);
+  /** The sheet that is up: { kind: 'rename', name } or { kind: 'preview' }. */
+  const [sheet, setSheet] = useState(null);
+  const entries = folders[path] ?? [];
+
+  const go = (next) => { setPath(next); setSelected(null); setQuery(''); };
+  const create = (type) => {
+    const made = createEntry(folders, path, type);
+    setFolders(made.folders);
+    setQuery('');
+    setSelected(made.name);
+    setSheet({ kind: 'rename', name: made.name });
+  };
+  const openEntry = (f) => {
+    if (f.type === 'folder') go(`${path}/${f.name}`);
+    else if (f.name in CODE_FILES) runQuickAction('code', { action: 'openRecent', file: f.name });
+    else { setSelected(f.name); setSheet({ kind: 'preview' }); }
+  };
+  useIntent('files', ({ action, path: to, name }) => {
+    if (action !== 'reveal') return;
+    go(to);
+    setSelected(name);
+  });
   const [query, setQuery] = useState('');
   const [view, setView] = useState('grid');
   const [sort, setSort] = useState('name');
 
   const shown = useMemo(() => {
-    const list = FILES.filter((f) => f.name.toLowerCase().includes(query.toLowerCase()));
+    const list = entries.filter((f) => f.name.toLowerCase().includes(query.toLowerCase()));
     const sorted = [...list].sort((a, b) => {
       if (sort === 'size') return sizeToKb(b.size) - sizeToKb(a.size);
       if (sort === 'type') return a.type.localeCompare(b.type) || a.name.localeCompare(b.name);
@@ -31,18 +60,25 @@ export function FilesApp() {
     });
     // Folders first, always.
     return sorted.sort((a, b) => (a.type === 'folder' ? -1 : 0) - (b.type === 'folder' ? -1 : 0));
-  }, [query, sort]);
+  }, [entries, query, sort]);
 
-  const file = FILES.find((f) => f.id === selected);
+  const file = entries.find((f) => f.id === selected);
+  const problem = sheet?.kind === 'rename' ? nameProblem(entries, selected, sheet.name) : null;
+  const rename = () => {
+    if (problem) return;
+    setFolders(renameEntry(folders, path, selected, sheet.name));
+    setSelected(sheet.name.trim());
+    setSheet(null);
+  };
 
   return (
     <AppFrame
       appId="files"
       title="Files"
-      subtitle={`/${path} · ${shown.length} items`}
+      subtitle={`/${path} · ${shown.length} item${shown.length === 1 ? '' : 's'}`}
       toolbar={
         <>
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter" className="w-24 app-hide-sm" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter" className="w-24" />
           <Segmented options={[{ value: 'name', label: 'Name' }, { value: 'size', label: 'Size' }, { value: 'type', label: 'Type' }]}
             value={sort} onChange={setSort} />
           <Button variant="ghost" onClick={() => setView((v) => (v === 'grid' ? 'list' : 'grid'))}
@@ -57,11 +93,12 @@ export function FilesApp() {
         handler: async (t) => {
           const q = t.toLowerCase();
           if (/today|recent|changed/.test(q)) {
-            return FILES.filter((f) => /Today|min|hour/.test(f.modified)).map((f) => `- ${f.name} (${f.modified})`).join('\n');
+            return entries.filter((f) => /Today|min|hour|now/.test(f.modified)).map((f) => `- ${f.name} (${f.modified})`).join('\n')
+              || `Nothing in /${path} changed today.`;
           }
           if (/largest|biggest/.test(q)) {
-            const big = [...FILES].sort((a, b) => sizeToKb(b.size) - sizeToKb(a.size))[0];
-            return `${big.name} at ${big.size}.`;
+            const big = [...entries].sort((a, b) => sizeToKb(b.size) - sizeToKb(a.size))[0];
+            return big ? `${big.name} at ${big.size}.` : `/${path} is empty.`;
           }
           if (/sort/.test(q)) {
             const k = ['name', 'size', 'type'].find((x) => q.includes(x));
@@ -73,8 +110,8 @@ export function FilesApp() {
       }}
       sidebar={
         <div className="py-2">
-          {['src', 'docs', 'public', 'node_modules'].map((p) => (
-            <Row key={p} selected={path === p} onClick={() => setPath(p)}>
+          {ROOTS.map((p) => (
+            <Row key={p} selected={path === p || path.startsWith(`${p}/`)} onClick={() => go(p)}>
               <span className="text-[12px] flex items-center gap-1.5"><Folder size={12} /> {p}</span>
             </Row>
           ))}
@@ -92,12 +129,32 @@ export function FilesApp() {
         </div>
       }
     >
-      {shown.length === 0 ? <Empty title="Nothing matches" hint="Clear the filter to see everything." /> : view === 'grid' ? (
+      <div className="flex items-center gap-1.5 px-2 py-1.5 border-b flex-wrap" style={{ borderColor: 'var(--theme-border)' }}>
+        {path.includes('/') && (
+          <Button onClick={() => go(path.slice(0, path.lastIndexOf('/')))}>Up</Button>
+        )}
+        <Button onClick={() => create('folder')}>New folder</Button>
+        <Button onClick={() => create('file')}>New file</Button>
+        {file && (
+          <>
+            <Muted className="text-[11px] truncate ml-auto max-w-[140px]">{file.name}</Muted>
+            <Button onClick={() => openEntry(file)}>Open</Button>
+            <Button onClick={() => setSheet({ kind: 'rename', name: file.name })}>Rename</Button>
+            <Button variant="danger" onClick={() => { setFolders(deleteEntry(folders, path, file.name)); setSelected(null); }}>
+              Delete
+            </Button>
+          </>
+        )}
+      </div>
+      {shown.length === 0 ? (
+        <Empty title={query ? 'Nothing matches' : 'This folder is empty'}
+          hint={query ? 'Clear the filter to see everything.' : 'Make a folder or a file above.'} />
+      ) : view === 'grid' ? (
         <div className="p-2 grid gap-1.5" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(148px, 1fr))' }}>
           {shown.map((f) => {
             const Icon = FILE_ICON[f.type] || FileText;
             return (
-              <Card key={f.id} accent={selected === f.id} onClick={() => setSelected(f.id)}
+              <Card key={f.id} accent={selected === f.id} onClick={() => setSelected(f.id)} onDoubleClick={() => openEntry(f)}
                 className="p-2 cursor-pointer flex items-center gap-2 transition-transform hover:-translate-y-px"
                 style={{ transitionDuration: 'var(--motion-fast)' }}>
                 <Icon size={15} style={{ color: 'var(--theme-accent)' }} className="shrink-0" />
@@ -118,7 +175,7 @@ export function FilesApp() {
           {shown.map((f) => {
             const Icon = FILE_ICON[f.type] || FileText;
             return (
-              <Row key={f.id} selected={selected === f.id} onClick={() => setSelected(f.id)} className="flex items-center gap-2">
+              <Row key={f.id} selected={selected === f.id} onClick={() => setSelected(f.id)} onDoubleClick={() => openEntry(f)} className="flex items-center gap-2">
                 <Icon size={13} style={{ color: 'var(--theme-accent)' }} className="shrink-0" />
                 <span className="flex-1 truncate text-[12px]">{f.name}</span>
                 <Muted className="w-16 text-right text-[11px]">{f.size}</Muted>
@@ -128,6 +185,21 @@ export function FilesApp() {
           })}
         </div>
       )}
+
+      <Modal open={sheet?.kind === 'rename'} title="Rename" onClose={() => setSheet(null)}
+        footer={<><Button onClick={() => setSheet(null)}>Cancel</Button><Button variant="accent" onClick={rename} disabled={Boolean(problem)}>Save</Button></>}>
+        <form onSubmit={(e) => { e.preventDefault(); rename(); }}>
+          <Input aria-label="New name" value={sheet?.name ?? ''} onChange={(e) => setSheet({ kind: 'rename', name: e.target.value })} />
+        </form>
+        {problem && <Muted className="text-[11px] block mt-1">{problem}</Muted>}
+      </Modal>
+
+      <Modal open={sheet?.kind === 'preview' && Boolean(file)} title={file?.name ?? ''} onClose={() => setSheet(null)}
+        footer={<Button onClick={() => setSheet(null)}>Close</Button>}>
+        {file && (sampleContents(file.name) !== null
+          ? <pre className="whitespace-pre-wrap font-mono text-[12px] m-0">{sampleContents(file.name)}</pre>
+          : <Muted className="text-[12px]">No preview for this kind of file. It is example data, {file.size}.</Muted>)}
+      </Modal>
     </AppFrame>
   );
 }
@@ -352,6 +424,31 @@ export function CalculatorApp() {
 
   const keys = ['7', '8', '9', '/', '4', '5', '6', '*', '1', '2', '3', '-', '0', '.', '=', '+'];
 
+  // Typing works as soon as the window has the keyboard, with nothing focused.
+  const rootRef = useRef(null);
+  const displayRef = useRef(null);
+  useWindowKeys(rootRef, (e) => {
+    const { key, target } = e;
+    const inDisplay = target === displayRef.current;
+
+    if (key === 'Escape') setExpr('');
+    // Enter on a button the user tabbed to presses that button.
+    else if (key === '=' || (key === 'Enter' && !target.closest('button'))) { if (expr.trim()) run(expr); }
+    // The display types and deletes for itself.
+    else if (inDisplay) return;
+    else if (key === 'Backspace') setExpr((v) => v.slice(0, -1));
+    else if (/^[\d+\-*/().%]$/.test(key)) setExpr((v) => v + key);
+    else return;
+    e.preventDefault();
+  }, displayRef);
+
+  // A clicked key does not keep the keyboard, so Enter still means equals.
+  const keepKeyboard = (e) => {
+    if (!e.target.closest('button')) return;
+    e.preventDefault();
+    rootRef.current.closest('[data-window]')?.focus({ preventScroll: true });
+  };
+
   return (
     <AppFrame
       appId="calculator"
@@ -372,12 +469,12 @@ export function CalculatorApp() {
         },
       }}
     >
-      <div className="p-3 space-y-3">
+      <div ref={rootRef} onMouseDown={keepKeyboard} className="p-3 space-y-3">
         <Card className="p-3">
           <input
+            ref={displayRef}
             value={expr}
             onChange={(e) => setExpr(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') run(expr); }}
             placeholder="0"
             aria-label="Expression"
             className="w-full bg-transparent outline-none text-right text-2xl font-mono tabular-nums"
@@ -386,17 +483,19 @@ export function CalculatorApp() {
         </Card>
 
         <div className="flex gap-1.5">
-          <Button className="flex-1 justify-center" onClick={() => setMemory(Number(expr) || 0)}>MS</Button>
-          <Button className="flex-1 justify-center" onClick={() => setExpr((v) => v + String(memory))}>MR</Button>
-          <Button className="flex-1 justify-center" onClick={() => setMemory(0)}>MC</Button>
+          <Button className="flex-1 justify-center" onClick={() => setMemory(Number(expr) || 0)} disabled={!expr.trim() || !Number.isFinite(Number(expr))}>MS</Button>
+          <Button className="flex-1 justify-center" onClick={() => setExpr((v) => v + String(memory))} aria-label="MR">MR</Button>
+          <Button className="flex-1 justify-center" onClick={() => setMemory(0)} disabled={!memory}>MC</Button>
         </div>
 
         <div className="grid grid-cols-4 gap-1.5">
-          <Button className="col-span-2 justify-center" onClick={() => setExpr('')}>Clear</Button>
-          <Button className="justify-center" onClick={() => setExpr((v) => v.slice(0, -1))}>←</Button>
+          <Button className="justify-center" onClick={() => setExpr('')} disabled={!expr}>Clear</Button>
+          <Button className="justify-center" onClick={() => setExpr((v) => v.slice(0, -1))} disabled={!expr} aria-label="Backspace">←</Button>
           <Button className="justify-center" onClick={() => setExpr((v) => `${v}(`)}>(</Button>
+          <Button className="justify-center" onClick={() => setExpr((v) => `${v})`)}>)</Button>
           {keys.map((k) => (
             <Button key={k} variant={k === '=' ? 'accent' : 'default'} className="justify-center font-mono"
+              disabled={k === '=' && !expr.trim()}
               onClick={() => (k === '=' ? run(expr) : setExpr((v) => v + k))}>
               {k}
             </Button>
@@ -421,7 +520,7 @@ export function CalculatorApp() {
                 <span
                   title={h.error || undefined}
                   className="truncate pl-3"
-                  style={{ color: h.error ? 'var(--theme-danger)' : 'var(--theme-text)' }}
+                  style={{ color: h.error ? 'var(--theme-danger-ink)' : 'var(--theme-text)' }}
                 >
                   {h.error || h.value}
                 </span>
@@ -531,6 +630,12 @@ export function MapsApp() {
   const [zoom, setZoom] = useState(1);
   const [navigating, setNavigating] = useState(false);
   const [step, setStep] = useState(0);
+  useIntent('maps', ({ action, destination }) => {
+    if (action !== 'navigate') return;
+    setDest(PLACES.find((p) => p.name === destination) ?? PLACES[0]);
+    setStep(0);
+    setNavigating(true);
+  });
 
   useEffect(() => {
     if (!navigating) return undefined;
@@ -545,8 +650,10 @@ export function MapsApp() {
       subtitle={`${dest.name} · ${dest.eta} min via ${dest.via}`}
       toolbar={
         <>
-          <Button variant="ghost" onClick={() => setZoom((z) => Math.max(0.6, z - 0.2))} aria-label="Zoom out"><ZoomOut size={13} /></Button>
-          <Button variant="ghost" onClick={() => setZoom((z) => Math.min(2, z + 0.2))} aria-label="Zoom in"><ZoomIn size={13} /></Button>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" onClick={() => setZoom((z) => Math.max(0.6, z - 0.2))} disabled={zoom <= 0.61} aria-label="Zoom out"><ZoomOut size={13} /></Button>
+            <Button variant="ghost" onClick={() => setZoom((z) => Math.min(2, z + 0.2))} disabled={zoom >= 1.99} aria-label="Zoom in"><ZoomIn size={13} /></Button>
+          </div>
         </>
       }
       console={{
@@ -615,7 +722,7 @@ export function MapsApp() {
                 <div key={s} className="flex items-center gap-2 py-0.5 text-[12px]"
                   style={{ opacity: i === step ? 1 : 0.45 }}>
                   <span className="w-4 text-center font-mono text-[10px]"
-                    style={{ color: i === step ? 'var(--theme-accent)' : 'var(--theme-text-muted)' }}>{i + 1}</span>
+                    style={{ color: i === step ? 'var(--theme-accent-ink)' : 'var(--theme-text-muted)' }}>{i + 1}</span>
                   <span>{s}</span>
                 </div>
               ))}
@@ -632,26 +739,26 @@ export function MapsApp() {
 export function NewsApp() {
   const [selected, setSelected] = useState(NEWS[0]);
   const [tag, setTag] = useState('All');
-  const [saved, setSaved] = useState(() => new Set());
-  const [read, setRead] = useState(() => new Set([NEWS[0].id]));
+  const [saved, setSaved] = useExampleState('news.saved', []);
+  const [read, setRead] = useExampleState('news.read', [NEWS[0].id]);
 
   const tags = ['All', ...new Set(NEWS.map((n) => n.tag))];
   const list = tag === 'All' ? NEWS : NEWS.filter((n) => n.tag === tag);
 
-  const open = (n) => { setSelected(n); setRead((prev) => new Set(prev).add(n.id)); };
+  const open = (n) => { setSelected(n); setRead((prev) => (prev.includes(n.id) ? prev : [...prev, n.id])); };
 
   return (
     <AppFrame
       appId="news"
       title="News"
-      subtitle={`${list.length} stories · ${NEWS.length - read.size} unread`}
+      subtitle={`${list.length} stories · ${NEWS.length - read.length} unread`}
       toolbar={<Segmented options={tags} value={tag} onChange={setTag} />}
       console={{
         intro: 'News console. Filter by topic, save a story, or summarise.',
         suggestions: ['anything about design?', 'summarise', 'save this'],
         handler: async (t) => {
           const q = t.toLowerCase();
-          if (/save|bookmark/.test(q)) { setSaved((p) => new Set(p).add(selected.id)); return `Saved "${selected.title}".`; }
+          if (/save|bookmark/.test(q)) { setSaved((p) => (p.includes(selected.id) ? p : [...p, selected.id])); return `Saved "${selected.title}".`; }
           if (/summar/.test(q)) return `${selected.title} — ${selected.source}, ${selected.time} ago. Filed under ${selected.tag}.`;
           const hitTag = tags.find((x) => q.includes(x.toLowerCase()));
           if (hitTag) { setTag(hitTag); return `Showing ${hitTag}.`; }
@@ -664,10 +771,10 @@ export function NewsApp() {
         <div className="py-2">
           {list.map((n) => (
             <Row key={n.id} selected={n.id === selected.id} onClick={() => open(n)}>
-              <div className={`text-[12px] truncate ${read.has(n.id) ? '' : 'font-semibold'}`}>{n.title}</div>
+              <div className={`text-[12px] truncate ${read.includes(n.id) ? '' : 'font-semibold'}`}>{n.title}</div>
               <div className="flex items-center gap-1.5">
                 <Muted className="text-[10px]">{n.source} · {n.time}</Muted>
-                {saved.has(n.id) && <Tag tone="accent">saved</Tag>}
+                {saved.includes(n.id) && <Tag tone="accent">saved</Tag>}
               </div>
             </Row>
           ))}
@@ -677,12 +784,9 @@ export function NewsApp() {
       <div className="p-4 max-w-2xl">
         <div className="flex items-center gap-2 mb-2">
           <Tag tone="accent">{selected.tag}</Tag>
-          <Button className="ml-auto" onClick={() => setSaved((p) => {
-            const next = new Set(p);
-            next.has(selected.id) ? next.delete(selected.id) : next.add(selected.id);
-            return next;
-          })}>
-            {saved.has(selected.id) ? 'Saved' : 'Save'}
+          <Button className="ml-auto" active={saved.includes(selected.id)}
+            onClick={() => setSaved((p) => (p.includes(selected.id) ? p.filter((x) => x !== selected.id) : [...p, selected.id]))}>
+            {saved.includes(selected.id) ? 'Saved' : 'Save'}
           </Button>
         </div>
         <h2 className="text-base font-semibold mb-1">{selected.title}</h2>
@@ -707,6 +811,7 @@ export function DatabaseApp() {
   const [table, setTable] = useState('windows');
   const [sql, setSql] = useState('SELECT * FROM windows;');
   const [result, setResult] = useState(null);
+  const [runs, setRuns] = useState(0);
   const [sortCol, setSortCol] = useState(null);
   const [asc, setAsc] = useState(true);
   const [selectedRow, setSelectedRow] = useState(null);
@@ -719,12 +824,13 @@ export function DatabaseApp() {
   }, [data, sortCol, asc]);
 
   const run = (query) => {
+    setRuns((n) => n + 1);
     const m = /from\s+(\w+)/i.exec(query);
     const name = m?.[1];
     if (name && DB_TABLES[name]) {
       setTable(name);
       setSortCol(null);
-      setResult({ ok: true, rows: DB_TABLES[name].rows.length });
+      setResult({ ok: true, name, rows: DB_TABLES[name].rows.length, filtered: /\b(where|limit|order|group)\b/i.test(query) });
       return `${DB_TABLES[name].rows.length} rows from ${name}.`;
     }
     setResult({ ok: false, message: `No table named "${name || '?'}". Try: ${Object.keys(DB_TABLES).join(', ')}.` });
@@ -778,8 +884,15 @@ export function DatabaseApp() {
 
         {result && !result.ok && (
           <Card className="p-2 text-[12px]" style={{ borderColor: 'var(--theme-danger)' }}>
-            <span style={{ color: 'var(--theme-danger)' }}>{result.message}</span>
+            <span style={{ color: 'var(--theme-danger-ink)' }}>{result.message}</span>
           </Card>
+        )}
+
+        {result?.ok && (
+          <div role="status" className="text-[12px]">
+            Query {runs}: {result.rows} rows from <span className="font-mono">{result.name}</span>.
+            {result.filtered && <Muted> This demo shows the whole table; filters and ordering are ignored.</Muted>}
+          </div>
         )}
 
         <Card className="overflow-x-auto">
@@ -788,11 +901,12 @@ export function DatabaseApp() {
               <tr style={{ backgroundColor: 'var(--theme-surface-alt)' }}>
                 {data.columns.map((c) => (
                   <th key={c} className="text-left px-2 py-1.5 font-medium font-mono whitespace-nowrap cursor-pointer select-none"
+                    aria-sort={sortCol === c ? (asc ? 'ascending' : 'descending') : undefined}
                     onClick={() => { setSortCol(c); setAsc((a) => (sortCol === c ? !a : true)); }}>
-                    <span className="inline-flex items-center gap-1">
+                    <button type="button" className="inline-flex items-center gap-1 font-[inherit] cursor-pointer">
                       {c}
                       {sortCol === c && <ArrowUpDown size={9} style={{ color: 'var(--theme-accent)' }} />}
-                    </span>
+                    </button>
                   </th>
                 ))}
               </tr>
@@ -800,6 +914,13 @@ export function DatabaseApp() {
             <tbody>
               {rows.map((r, i) => (
                 <tr key={i} onClick={() => setSelectedRow(r)}
+                  tabIndex={0}
+                  aria-current={selectedRow === r || undefined}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' && e.key !== ' ') return;
+                    e.preventDefault();
+                    setSelectedRow(r);
+                  }}
                   className="border-t cursor-pointer"
                   style={{
                     borderColor: 'var(--theme-border)',
@@ -821,12 +942,24 @@ export function DatabaseApp() {
 
 /* ----------------------------------------------------------------- Clock */
 
+const STOPPED = { startedAt: null, total: 0, laps: [] };
+
 export function ClockApp() {
   const [now, setNow] = useState(new Date());
   const [tab, setTab] = useState('clock');
-  const [stopwatch, setStopwatch] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [laps, setLaps] = useState([]);
+  const [watch, setWatch] = useExampleState('clock.stopwatch', STOPPED);
+  const running = watch.startedAt !== null;
+  const stopwatch = watch.total + (running ? Math.max(0, Date.now() - watch.startedAt) / 1000 : 0);
+  const [, tick] = useState(0);
+  const setRunning = (on) => setWatch((w) => {
+    if (on === (w.startedAt !== null)) return w;
+    return on
+      ? { ...w, startedAt: Date.now() }
+      : { ...w, startedAt: null, total: w.total + (Date.now() - w.startedAt) / 1000 };
+  });
+  const lap = (at) => setWatch((w) => ({ ...w, laps: [at, ...w.laps] }));
+  const reset = () => setWatch(STOPPED);
+  const { laps } = watch;
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -835,7 +968,7 @@ export function ClockApp() {
 
   useEffect(() => {
     if (!running) return undefined;
-    const id = setInterval(() => setStopwatch((s) => s + 0.1), 100);
+    const id = setInterval(() => tick((n) => n + 1), 100);
     return () => clearInterval(id);
   }, [running]);
 
@@ -861,8 +994,8 @@ export function ClockApp() {
           const q = t.toLowerCase();
           if (/start/.test(q)) { setTab('stopwatch'); setRunning(true); return 'Stopwatch running.'; }
           if (/stop|pause/.test(q)) { setRunning(false); return `Stopped at ${sw}.`; }
-          if (/lap/.test(q)) { setLaps((l) => [sw, ...l]); return `Lap at ${sw}.`; }
-          if (/reset/.test(q)) { setStopwatch(0); setLaps([]); setRunning(false); return 'Stopwatch reset.'; }
+          if (/lap/.test(q)) { lap(sw); return `Lap at ${sw}.`; }
+          if (/reset/.test(q)) { reset(); return 'Stopwatch reset.'; }
           const hit = zones.find((z) => q.includes(z.city.toLowerCase().split(' ')[0]));
           if (hit) return `${hit.city}: ${shift(hit.offset).toLocaleTimeString()}`;
           if (/time/.test(q)) return zones.map((z) => `${z.city}: ${shift(z.offset).toLocaleTimeString()}`).join('\n');
@@ -895,13 +1028,13 @@ export function ClockApp() {
             <div className="text-4xl font-mono font-semibold tabular-nums">{sw}</div>
           </Card>
           <div className="flex gap-2">
-            <Button variant="accent" className="flex-1 justify-center" onClick={() => setRunning((r) => !r)}>
+            <Button variant="accent" className="flex-1 justify-center" onClick={() => setRunning(!running)}>
               {running ? <><Pause size={13} /> Stop</> : <><Play size={13} /> Start</>}
             </Button>
-            <Button className="flex-1 justify-center" onClick={() => setLaps((l) => [sw, ...l])} disabled={!running}>
+            <Button className="flex-1 justify-center" onClick={() => lap(sw)} disabled={!running}>
               <Flag size={13} /> Lap
             </Button>
-            <Button className="flex-1 justify-center" onClick={() => { setStopwatch(0); setLaps([]); setRunning(false); }}>
+            <Button className="flex-1 justify-center" onClick={reset} disabled={!running && !stopwatch}>
               Reset
             </Button>
           </div>
@@ -924,6 +1057,12 @@ export function ClockApp() {
 /* ---------------------------------------------------------- Code and PDF */
 
 const CODE_FILES = {
+  'App.jsx': `export default function App() {
+  const { actId, openA, act } = useWindowManager();
+  return <Desktop active={actId} onOpen={openA} onAction={act} />;
+}`,
+  'utils.js': `export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+export const uid = () => Math.random().toString(36).slice(2, 8);`,
   'bsp.js': `export function insert(tree, id, targetId, rects) {
   if (!tree) return leaf(id);
   const rect = rects.get(targetId);
@@ -948,6 +1087,11 @@ const CODE_FILES = {
 export function CodeEditorApp() {
   const [file, setFile] = useState('bsp.js');
   const [line, setLine] = useState(null);
+  useIntent('code', ({ action, file: name }) => {
+    if (action !== 'openRecent' || !(name in CODE_FILES)) return;
+    setFile(name);
+    setLine(null);
+  });
   const lines = CODE_FILES[file].split('\n');
 
   return (
@@ -978,9 +1122,24 @@ export function CodeEditorApp() {
         </div>
       }
     >
-      <pre className="p-3 text-[12px] font-mono leading-relaxed overflow-auto m-0" style={{ color: 'var(--theme-text)' }}>
+      <pre
+        className="p-3 text-[12px] font-mono leading-relaxed overflow-auto m-0"
+        style={{ color: 'var(--theme-text)' }}
+        tabIndex={0}
+        role="group"
+        aria-label={`${file}. Up and down arrows choose a line`}
+        onKeyDown={(e) => {
+          if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+          e.preventDefault();
+          const next = line ? line + (e.key === 'ArrowDown' ? 1 : -1) : 1;
+          const chosen = Math.max(1, Math.min(lines.length, next));
+          setLine(chosen);
+          e.currentTarget.children[chosen - 1]?.scrollIntoView({ block: 'nearest' });
+        }}
+      >
         {lines.map((l, i) => (
           <div key={i} onClick={() => setLine(i + 1)}
+            aria-current={line === i + 1 || undefined}
             className="flex gap-3 cursor-pointer"
             style={{ backgroundColor: line === i + 1 ? 'var(--theme-accent-soft)' : 'transparent' }}>
             <span className="select-none w-6 text-right shrink-0" style={{ color: 'var(--theme-text-muted)' }}>{i + 1}</span>
@@ -993,7 +1152,8 @@ export function CodeEditorApp() {
 }
 
 export function PDFViewerApp() {
-  const [page, setPage] = useState(12);
+  const [page, setPage] = useExampleState('pdf.page', 12);
+  useIntent('pdf', ({ action, page: at }) => { if (action === 'continue') setPage(at); });
   const [zoom, setZoom] = useState(1);
   const total = 24;
 
@@ -1004,10 +1164,14 @@ export function PDFViewerApp() {
       subtitle={`Q3 Report.pdf · page ${page} of ${total} · ${Math.round(zoom * 100)}%`}
       toolbar={
         <>
-          <Button variant="ghost" onClick={() => setZoom((z) => Math.max(0.6, z - 0.2))} aria-label="Zoom out"><ZoomOut size={13} /></Button>
-          <Button variant="ghost" onClick={() => setZoom((z) => Math.min(2, z + 0.2))} aria-label="Zoom in"><ZoomIn size={13} /></Button>
-          <Button variant="ghost" onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</Button>
-          <Button variant="ghost" onClick={() => setPage((p) => Math.min(total, p + 1))}>Next</Button>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" onClick={() => setZoom((z) => Math.max(0.6, z - 0.2))} disabled={zoom <= 0.61} aria-label="Zoom out"><ZoomOut size={13} /></Button>
+            <Button variant="ghost" onClick={() => setZoom((z) => Math.min(2, z + 0.2))} disabled={zoom >= 1.99} aria-label="Zoom in"><ZoomIn size={13} /></Button>
+          </div>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" disabled={page === 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</Button>
+            <Button variant="ghost" disabled={page === total} onClick={() => setPage((p) => Math.min(total, p + 1))}>Next</Button>
+          </div>
         </>
       }
       console={{
@@ -1026,7 +1190,7 @@ export function PDFViewerApp() {
       sidebar={
         <div className="py-2 grid grid-cols-2 gap-1.5 px-2">
           {Array.from({ length: 8 }, (_, i) => page - 2 + i).filter((n) => n >= 1 && n <= total).map((n) => (
-            <button key={n} onClick={() => setPage(n)} className="aspect-[3/4] text-[10px] grid place-items-center border"
+            <button key={n} onClick={() => setPage(n)} aria-current={n === page || undefined} className="aspect-[3/4] text-[10px] grid place-items-center border"
               style={{
                 borderColor: n === page ? 'var(--theme-accent)' : 'var(--theme-border)',
                 backgroundColor: 'var(--theme-surface)',

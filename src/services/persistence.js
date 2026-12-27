@@ -37,6 +37,13 @@ export function read(slice, fallback = null) {
   }
 }
 
+/** Whether anything has been written to a slice. */
+export function has(slice) {
+  const store = storage();
+  if (!store) return memoryFallback.has(slice);
+  return store.getItem(keyFor(slice)) !== null;
+}
+
 /** Write a slice. Silently degrades to memory when storage is unavailable. */
 export function write(slice, value) {
   memoryFallback.set(slice, value);

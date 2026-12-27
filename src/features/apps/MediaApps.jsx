@@ -8,6 +8,12 @@ import {
   Stat, Segmented, Toggle, Sparkline,
 } from './AppFrame.jsx';
 import { TRACKS, PHOTOS } from './demoData.js';
+import { useExampleState } from './exampleData.js';
+import { useIntent } from './intents.js';
+import {
+  LIBRARY, itemOf, pause, play, positionOf, seek, setOption, skip as skipIn, toggle, usePlayback,
+} from './playback.js';
+import { useSettings } from '../../hooks/useSettings.jsx';
 
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const lenToSeconds = (len) => {
@@ -18,45 +24,19 @@ const lenToSeconds = (len) => {
 /* ----------------------------------------------------------------- Music */
 
 export function MusicApp() {
-  const [current, setCurrent] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeat, setRepeat] = useState(false);
-  const [volume, setVolume] = useState(70);
-  const [muted, setMuted] = useState(false);
-  const [liked, setLiked] = useState(() => new Set([1]));
+  const playback = usePlayback();
+  const { settings, updateSetting } = useSettings();
+  const volume = settings.system.volume;
+  const { id, playing, shuffle, repeat, muted } = playback.music;
+  const current = LIBRARY.music.findIndex((x) => x.id === id);
+  const track = LIBRARY.music[current];
+  const total = track.duration;
+  const elapsed = positionOf(playback, 'music', id);
+  const [liked, setLiked] = useExampleState('music.liked', [1]);
 
-  const track = TRACKS[current];
-  const total = lenToSeconds(track.len);
-
-  const skip = (n) => {
-    setElapsed(0);
-    setCurrent((c) => (shuffle
-      ? Math.floor(Math.random() * TRACKS.length)
-      : (c + n + TRACKS.length) % TRACKS.length));
-  };
-
-  useEffect(() => {
-    if (!playing) return undefined;
-    const id = setInterval(() => {
-      setElapsed((e) => {
-        if (e + 1 >= total) {
-          if (repeat) return 0;
-          skip(1);
-          return 0;
-        }
-        return e + 1;
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [playing, total, repeat, shuffle]);
-
-  const toggleLike = (id) => setLiked((prev) => {
-    const next = new Set(prev);
-    next.has(id) ? next.delete(id) : next.add(id);
-    return next;
-  });
+  const skip = (n) => skipIn('music', n);
+  const setVolume = (v) => { updateSetting('system.volume', v); setOption('music', 'muted', false); };
+  const toggleLike = (key) => setLiked((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
 
   return (
     <AppFrame
@@ -65,8 +45,8 @@ export function MusicApp() {
       subtitle={`${track.title} — ${track.artist}${playing ? ' · playing' : ''}`}
       toolbar={
         <>
-          <Button active={shuffle} onClick={() => setShuffle((s) => !s)} title="Shuffle"><Shuffle size={12} /></Button>
-          <Button active={repeat} onClick={() => setRepeat((r) => !r)} title="Repeat one"><Repeat size={12} /></Button>
+          <Button active={shuffle} onClick={() => setOption('music', 'shuffle', !shuffle)} title="Shuffle"><Shuffle size={12} /></Button>
+          <Button active={repeat} onClick={() => setOption('music', 'repeat', !repeat)} title="Repeat one"><Repeat size={12} /></Button>
         </>
       }
       console={{
@@ -74,23 +54,23 @@ export function MusicApp() {
         suggestions: ['play', 'next', 'volume 30', "what's playing?"],
         handler: async (t) => {
           const q = t.toLowerCase();
-          if (/pause|stop/.test(q)) { setPlaying(false); return 'Paused.'; }
+          if (/pause|stop/.test(q)) { pause('music'); return 'Paused.'; }
           if (/play|resume/.test(q) && !/playing/.test(q)) {
             const named = TRACKS.findIndex((x) => q.includes(x.title.toLowerCase()));
-            if (named >= 0) { setCurrent(named); setElapsed(0); }
-            setPlaying(true);
+            if (named >= 0) play('music', TRACKS[named].id, { restart: true });
+            else play('music');
             return `Playing "${named >= 0 ? TRACKS[named].title : track.title}".`;
           }
           if (/next|skip/.test(q)) { skip(1); return 'Skipped forward.'; }
           if (/previous|back/.test(q)) { skip(-1); return 'Back one track.'; }
           if (/^volume|set volume/.test(q)) {
             const n = parseInt(q.replace(/\D+/g, ''), 10);
-            if (!Number.isNaN(n)) { setVolume(Math.min(100, n)); setMuted(false); return `Volume ${Math.min(100, n)}%.`; }
+            if (!Number.isNaN(n)) { setVolume(Math.min(100, n)); return `Volume ${Math.min(100, n)}%.`; }
           }
-          if (/shuffle/.test(q)) { setShuffle((s) => !s); return `Shuffle ${shuffle ? 'off' : 'on'}.`; }
+          if (/shuffle/.test(q)) { setOption('music', 'shuffle', !shuffle); return `Shuffle ${shuffle ? 'off' : 'on'}.`; }
           if (/playing|what/.test(q)) return `${track.title} — ${track.artist} (${track.album}), ${mmss(elapsed)} of ${track.len}.`;
           if (/liked|favourite|favorite/.test(q)) {
-            const l = TRACKS.filter((x) => liked.has(x.id));
+            const l = TRACKS.filter((x) => liked.includes(x.id));
             return l.length ? l.map((x) => `- ${x.title}`).join('\n') : 'Nothing liked yet.';
           }
           return null;
@@ -107,15 +87,15 @@ export function MusicApp() {
               <Muted className="text-[12px] truncate block">{track.artist} · {track.album}</Muted>
             </div>
             <button onClick={() => toggleLike(track.id)} aria-label="Like">
-              <Heart size={15} fill={liked.has(track.id) ? 'currentColor' : 'none'}
-                style={{ color: liked.has(track.id) ? 'var(--theme-danger)' : 'var(--theme-text-muted)' }} />
+              <Heart size={15} fill={liked.includes(track.id) ? 'currentColor' : 'none'}
+                style={{ color: liked.includes(track.id) ? 'var(--theme-danger)' : 'var(--theme-text-muted)' }} />
             </button>
           </div>
 
           <div className="mt-3">
             <input
               type="range" min={0} max={total} value={elapsed}
-              onChange={(e) => setElapsed(Number(e.target.value))}
+              onChange={(e) => seek('music', Number(e.target.value))}
               aria-label="Seek" className="w-full"
             />
             <div className="flex justify-between">
@@ -126,16 +106,16 @@ export function MusicApp() {
 
           <div className="flex items-center gap-2 mt-2">
             <div className="flex items-center gap-2 flex-1">
-              <button onClick={() => setMuted((m) => !m)} aria-label={muted ? 'Unmute' : 'Mute'}>
+              <button onClick={() => setOption('music', 'muted', !muted)} aria-label={muted ? 'Unmute' : 'Mute'}>
                 {muted || volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
               </button>
               <input type="range" min={0} max={100} value={muted ? 0 : volume}
-                onChange={(e) => { setVolume(Number(e.target.value)); setMuted(false); }}
+                onChange={(e) => setVolume(Number(e.target.value))}
                 aria-label="Volume" className="w-20" />
             </div>
             <div className="flex items-center gap-2">
               <Button variant="ghost" onClick={() => skip(-1)} aria-label="Previous"><SkipBack size={15} /></Button>
-              <Button variant="accent" onClick={() => setPlaying((p) => !p)} aria-label={playing ? 'Pause' : 'Play'}>
+              <Button variant="accent" onClick={() => toggle('music')} aria-label={playing ? 'Pause' : 'Play'}>
                 {playing ? <Pause size={15} /> : <Play size={15} />}
               </Button>
               <Button variant="ghost" onClick={() => skip(1)} aria-label="Next"><SkipForward size={15} /></Button>
@@ -145,9 +125,9 @@ export function MusicApp() {
         </Card>
 
         <div>
-          <SectionTitle action={<Muted className="text-[10px]">{liked.size} liked</Muted>}>All tracks</SectionTitle>
+          <SectionTitle action={<Muted className="text-[10px]">{liked.length} liked</Muted>}>All tracks</SectionTitle>
           {TRACKS.map((t, i) => (
-            <Row key={t.id} selected={i === current} onClick={() => { setCurrent(i); setElapsed(0); setPlaying(true); }}
+            <Row key={t.id} selected={i === current} onClick={() => play('music', t.id, { restart: true })}
               className="flex items-center gap-2">
               <span className="w-4 shrink-0 grid place-items-center">
                 {i === current && playing
@@ -166,7 +146,7 @@ export function MusicApp() {
                 <div className="text-[12px] truncate">{t.title}</div>
                 <Muted className="text-[10px] truncate block">{t.artist}</Muted>
               </div>
-              {liked.has(t.id) && <Heart size={10} fill="currentColor" style={{ color: 'var(--theme-danger)' }} />}
+              {liked.includes(t.id) && <Heart size={10} fill="currentColor" style={{ color: 'var(--theme-danger)' }} />}
               <Muted className="text-[10px] font-mono shrink-0">{t.len}</Muted>
             </Row>
           ))}
@@ -181,7 +161,7 @@ export function MusicApp() {
 export function PhotosApp() {
   const [album, setAlbum] = useState('All');
   const [index, setIndex] = useState(null);
-  const [favourites, setFavourites] = useState(() => new Set());
+  const [favourites, setFavourites] = useExampleState('photos.favourites', []);
   const albums = ['All', ...new Set(PHOTOS.map((p) => p.album))];
   const shown = album === 'All' ? PHOTOS : PHOTOS.filter((p) => p.album === album);
   const photo = index === null ? null : shown[index];
@@ -201,17 +181,13 @@ export function PhotosApp() {
     return () => frame?.removeEventListener('keydown', onKey);
   }, [index, shown.length]);
 
-  const toggleFav = (id) => setFavourites((prev) => {
-    const next = new Set(prev);
-    next.has(id) ? next.delete(id) : next.add(id);
-    return next;
-  });
+  const toggleFav = (id) => setFavourites((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   return (
     <AppFrame
       appId="photos"
       title="Photos"
-      subtitle={`${shown.length} in ${album} · ${favourites.size} favourites`}
+      subtitle={`${shown.length} in ${album} · ${favourites.length} favourites`}
       console={{
         intro: 'Photos console. Filter by album, or open one.',
         suggestions: ['show trips', 'how many photos?', 'open rooftop'],
@@ -255,7 +231,7 @@ export function PhotosApp() {
               <Muted className="text-[10px]">{photo.album} · {photo.date} · {index + 1} of {shown.length}</Muted>
             </div>
             <Button className="ml-auto" onClick={() => toggleFav(photo.id)}>
-              <Heart size={12} fill={favourites.has(photo.id) ? 'currentColor' : 'none'} />
+              <Heart size={12} fill={favourites.includes(photo.id) ? 'currentColor' : 'none'} />
             </Button>
             <Button onClick={() => setIndex(null)}>Back</Button>
           </div>
@@ -266,8 +242,8 @@ export function PhotosApp() {
             <button key={p.id} onClick={() => setIndex(i)}
               className="aspect-square relative overflow-hidden text-left transition-transform hover:scale-[1.03]"
               style={{ backgroundColor: p.tone, borderRadius: 'var(--theme-radius-sm)', transitionDuration: 'var(--motion-fast)' }}>
-              <span className="absolute bottom-1 left-1.5 right-1.5 text-[10px] text-white/90 truncate">{p.title}</span>
-              {favourites.has(p.id) && (
+              <span className="absolute bottom-1 left-1.5 right-1.5 text-[10px] text-white truncate">{p.title}</span>
+              {favourites.includes(p.id) && (
                 <Heart size={11} fill="currentColor" className="absolute top-1.5 right-1.5" style={{ color: '#fff' }} />
               )}
             </button>
@@ -281,22 +257,23 @@ export function PhotosApp() {
 /* ----------------------------------------------------------------- Video */
 
 export function VideoApp() {
-  const [playing, setPlaying] = useState(false);
-  const [pos, setPos] = useState(52);
+  const playback = usePlayback();
+  const { id, playing } = playback.video;
+  const item = itemOf('video', id);
+  const at = positionOf(playback, 'video', id);
+  const pos = Math.round((at / item.duration) * 100);
+  const setPos = (percent) => seek('video', (percent / 100) * item.duration);
+  const setPlaying = (on) => (on ? play('video') : pause('video'));
+  const upNext = LIBRARY.video.filter((v) => v.id !== id);
   const [quality, setQuality] = useState('1080p');
   const [captions, setCaptions] = useState(false);
-
-  useEffect(() => {
-    if (!playing) return undefined;
-    const id = setInterval(() => setPos((p) => (p >= 100 ? 0 : p + 0.6)), 300);
-    return () => clearInterval(id);
-  }, [playing]);
+  useIntent('video', ({ action }) => { if (action === 'resume') play('video'); });
 
   return (
     <AppFrame
       appId="video"
       title="Video"
-      subtitle={`Nature Documentary · ${quality}${captions ? ' · CC' : ''}`}
+      subtitle={`${item.title} · ${quality}${captions ? ' · CC' : ''}`}
       toolbar={<Segmented options={['720p', '1080p', '4K']} value={quality} onChange={setQuality} />}
       console={{
         intro: 'Video console. Play, pause, seek, or change quality.',
@@ -315,7 +292,7 @@ export function VideoApp() {
       <div className="p-3 space-y-3">
         <div className="aspect-video grid place-items-center relative overflow-hidden"
           style={{ backgroundColor: '#000', borderRadius: 'var(--theme-radius-sm)' }}>
-          <button onClick={() => setPlaying((p) => !p)} aria-label={playing ? 'Pause' : 'Play'}
+          <button onClick={() => toggle('video')} aria-label={playing ? 'Pause' : 'Play'}
             className="w-12 h-12 grid place-items-center transition-transform hover:scale-110"
             style={{ backgroundColor: 'var(--theme-accent)', color: 'var(--theme-accent-text)', borderRadius: '50%', transitionDuration: 'var(--motion-fast)' }}>
             {playing ? <Pause size={18} /> : <Play size={18} />}
@@ -329,7 +306,7 @@ export function VideoApp() {
             aria-label="Seek" className="absolute bottom-1 left-2 right-2 w-auto" />
         </div>
         <div className="flex items-center gap-3 flex-wrap">
-          <Muted className="text-[11px] font-mono">{mmss(pos * 27)} / 45:00</Muted>
+          <Muted className="text-[11px] font-mono">{mmss(at)} / {mmss(item.duration)}</Muted>
           <Tag tone={playing ? 'accent' : 'default'}>{playing ? 'Playing' : 'Paused'}</Tag>
           <label className="flex items-center gap-1.5 text-[11px] ml-auto">
             <Toggle checked={captions} onChange={setCaptions} label="Captions" /> Captions
@@ -337,11 +314,11 @@ export function VideoApp() {
         </div>
         <Card className="p-3">
           <SectionTitle>Up next</SectionTitle>
-          {['Coastlines', 'Deep Forest', 'Night Skies'].map((t, i) => (
-            <Row key={t} className="flex items-center gap-2 px-0">
+          {upNext.map((v, i) => (
+            <Row key={v.id} onClick={() => play('video', v.id, { restart: true })} className="flex items-center gap-2 px-0">
               <Muted className="text-[10px] font-mono w-4">{i + 1}</Muted>
-              <span className="text-[12px] flex-1">{t}</span>
-              <Muted className="text-[10px]">{38 + i * 4}:00</Muted>
+              <span className="text-[12px] flex-1">{v.title}</span>
+              <Muted className="text-[10px]">{mmss(v.duration)}</Muted>
             </Row>
           ))}
         </Card>
@@ -352,14 +329,35 @@ export function VideoApp() {
 
 /* --------------------------------------------------- Voice / audio recorder */
 
+const SAMPLE_CLIPS = [
+  { id: 1, name: 'Standup notes', len: '1:04' },
+  { id: 2, name: 'Layout idea', len: '0:38' },
+];
+const toSeconds = (len) => {
+  const [m, s] = len.split(':').map(Number);
+  return m * 60 + s;
+};
+
 function RecorderLike({ appId, title }) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [levels, setLevels] = useState(() => Array(28).fill(8));
-  const [clips, setClips] = useState([
-    { id: 1, name: 'Standup notes', len: '1:04' },
-    { id: 2, name: 'Layout idea', len: '0:38' },
-  ]);
+  const [clips, setClips] = useExampleState(`${appId}.clips`, SAMPLE_CLIPS);
+  /** The clip being played back, and how far in. */
+  const [playback, setPlayback] = useState(null);
+  const playingId = playback?.id;
+
+  useEffect(() => {
+    if (playingId === undefined) return undefined;
+    const t = setInterval(() => setPlayback((p) => (
+      p && (p.at + 1 >= p.length ? null : { ...p, at: p.at + 1 })
+    )), 1000);
+    return () => clearInterval(t);
+  }, [playingId]);
+
+  const playClip = (c) => setPlayback((p) => (
+    p?.id === c.id ? null : { id: c.id, at: 0, length: toSeconds(c.len) }
+  ));
 
   useEffect(() => {
     if (!recording) return undefined;
@@ -418,9 +416,13 @@ function RecorderLike({ appId, title }) {
           {clips.length === 0 && <Empty title="No clips" hint="Press Record to make one." />}
           {clips.map((c) => (
             <Card key={c.id} className="flex items-center gap-2 px-3 py-2 mb-1.5">
-              <Play size={12} />
+              <button onClick={() => playClip(c)} aria-label={`${playback?.id === c.id ? 'Stop' : 'Play'} ${c.name}`}>
+                {playback?.id === c.id ? <Square size={12} /> : <Play size={12} />}
+              </button>
               <span className="text-[12px] flex-1 truncate">{c.name}</span>
-              <Muted className="text-[10px] font-mono">{c.len}</Muted>
+              <Muted className="text-[10px] font-mono">
+                {playback?.id === c.id ? `${mmss(playback.at)} / ${c.len} · silent demo` : c.len}
+              </Muted>
               <button onClick={() => setClips((p) => p.filter((x) => x.id !== c.id))}
                 aria-label="Delete clip" style={{ color: 'var(--theme-danger)' }}>×</button>
             </Card>
@@ -444,24 +446,25 @@ const FILTERS = {
 };
 
 export function CameraApp() {
-  const [shots, setShots] = useState([]);
+  const [shots, setShots] = useExampleState('camera.shots', []);
   const [filter, setFilter] = useState('none');
   const [countdown, setCountdown] = useState(0);
 
   const capture = () => setShots((prev) => [
-    { id: Date.now(), tone: `hsl(${(prev.length * 57) % 360} 55% 45%)`, filter },
+    { id: Math.max(Date.now(), (prev[0]?.id ?? 0) + 1), tone: `hsl(${(prev.length * 57) % 360} 55% 45%)`, filter },
     ...prev,
   ].slice(0, 12));
 
-  const timed = () => {
-    setCountdown(3);
-    const id = setInterval(() => {
-      setCountdown((c) => {
-        if (c <= 1) { clearInterval(id); capture(); return 0; }
-        return c - 1;
-      });
+  const timed = () => setCountdown(3);
+  // One tick at a time, so closing the camera cancels the shot.
+  useEffect(() => {
+    if (!countdown) return undefined;
+    const id = setTimeout(() => {
+      if (countdown === 1) capture();
+      setCountdown(countdown - 1);
     }, 700);
-  };
+    return () => clearTimeout(id);
+  }, [countdown]);
 
   return (
     <AppFrame
@@ -494,7 +497,7 @@ export function CameraApp() {
             ? <div className="text-5xl font-semibold" style={{ color: 'var(--theme-accent)' }}>{countdown}</div>
             : <Muted className="text-[12px]">Viewfinder (simulated)</Muted>}
           <button onClick={capture} aria-label="Shutter"
-            className="absolute bottom-3 w-11 h-11 border-4 transition-transform active:scale-90"
+            className="absolute bottom-3 w-11 h-11 border-4"
             style={{ borderColor: 'var(--theme-accent)', backgroundColor: 'var(--theme-surface)', borderRadius: '50%' }} />
           <Button className="absolute bottom-4 right-3" onClick={timed}>Timer</Button>
         </div>
@@ -518,7 +521,8 @@ export function CameraApp() {
 export function DrawingApp() {
   const canvasRef = useRef(null);
   const drawing = useRef(false);
-  const strokes = useRef([]);
+  const [savedStrokes, saveStrokes] = useExampleState('drawing', []);
+  const strokes = useRef(savedStrokes);
   const [color, setColor] = useState('#60a5fa');
   const [size, setSize] = useState(4);
   const palette = ['#60a5fa', '#e3008c', '#7fba00', '#f7a600', '#ffffff', '#111111'];
@@ -534,7 +538,7 @@ export function DrawingApp() {
     ctx.beginPath();
     ctx.arc(x, y, size, 0, Math.PI * 2);
     ctx.fill();
-    strokes.current[strokes.current.length - 1]?.push({ x, y, color, size });
+    strokes.current.at(-1)?.push({ x, y, color, size });
   };
 
   const redraw = () => {
@@ -551,8 +555,23 @@ export function DrawingApp() {
     }
   };
 
-  const undo = () => { strokes.current.pop(); redraw(); };
-  const clear = () => { strokes.current = []; redraw(); };
+  const commit = (next) => { strokes.current = next; saveStrokes(next); };
+  const undo = () => commit(strokes.current.slice(0, -1));
+  const clear = () => commit([]);
+  const endStroke = () => {
+    if (!drawing.current) return;
+    drawing.current = false;
+    commit([...strokes.current]);
+  };
+
+  // Also repaints what was there when the window comes back.
+  useEffect(() => {
+    strokes.current = savedStrokes;
+    if (savedStrokes.length || canvasRef.current?.dataset.painted) {
+      redraw();
+      canvasRef.current.dataset.painted = 'true';
+    }
+  }, [savedStrokes]);
 
   return (
     <AppFrame
@@ -561,15 +580,20 @@ export function DrawingApp() {
       subtitle={`${size}px brush · click and drag`}
       toolbar={
         <>
-          {palette.map((c) => (
-            <button key={c} onClick={() => setColor(c)} aria-label={`Colour ${c}`}
-              className="w-4 h-4 border transition-transform hover:scale-125"
-              style={{ backgroundColor: c, borderColor: color === c ? 'var(--theme-text)' : 'transparent' }} />
-          ))}
+          <div className="flex items-center gap-1">
+            {palette.map((c) => (
+              <button key={c} onClick={() => setColor(c)} aria-label={`Colour ${c}`}
+                aria-pressed={color === c}
+                className="w-6 h-6 border transition-transform hover:scale-125"
+                style={{ backgroundColor: c, borderColor: color === c ? 'var(--theme-text)' : 'transparent' }} />
+            ))}
+          </div>
           <input type="range" min={1} max={20} value={size} onChange={(e) => setSize(Number(e.target.value))}
             aria-label="Brush size" className="w-16" />
-          <Button variant="ghost" onClick={undo} title="Undo"><Undo2 size={13} /></Button>
-          <Button variant="ghost" onClick={clear} title="Clear"><Eraser size={13} /></Button>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" onClick={undo} disabled={!savedStrokes.length} title="Undo" aria-label="Undo"><Undo2 size={13} /></Button>
+            <Button variant="ghost" onClick={clear} disabled={!savedStrokes.length} title="Clear" aria-label="Clear"><Eraser size={13} /></Button>
+          </div>
         </>
       }
       console={{
@@ -593,10 +617,10 @@ export function DrawingApp() {
         height={560}
         className="w-full h-full cursor-crosshair"
         style={{ backgroundColor: 'var(--theme-surface-alt)' }}
-        onPointerDown={(e) => { drawing.current = true; strokes.current.push([]); paint(e); }}
+        onPointerDown={(e) => { drawing.current = true; strokes.current = [...strokes.current, []]; paint(e); }}
         onPointerMove={paint}
-        onPointerUp={() => { drawing.current = false; }}
-        onPointerLeave={() => { drawing.current = false; }}
+        onPointerUp={endStroke}
+        onPointerLeave={endStroke}
       />
     </AppFrame>
   );
@@ -604,27 +628,20 @@ export function DrawingApp() {
 
 /* --------------------------------------------------------------- Podcast */
 
-const SHOWS = [
-  { id: 1, title: 'Interface Weekly', ep: 'Tiling in the browser', len: 42, progress: 60 },
-  { id: 2, title: 'Design Notes', ep: 'Against hamburger menus', len: 28, progress: 0 },
-  { id: 3, title: 'Platform Status', ep: 'Container queries everywhere', len: 35, progress: 100 },
-];
-
 export function PodcastApp() {
-  const [shows, setShows] = useState(SHOWS);
-  const [currentId, setCurrentId] = useState(SHOWS[0].id);
-  const [playing, setPlaying] = useState(false);
-  const [rate, setRate] = useState(1);
-
+  const playback = usePlayback();
+  const { id: currentId, playing, rate } = playback.podcast;
+  const shows = LIBRARY.podcast.map((x) => ({
+    id: x.id,
+    title: x.show,
+    ep: x.title,
+    len: Math.round(x.duration / 60),
+    progress: (positionOf(playback, 'podcast', x.id) / x.duration) * 100,
+  }));
   const current = shows.find((s) => s.id === currentId);
-
-  useEffect(() => {
-    if (!playing) return undefined;
-    const id = setInterval(() => {
-      setShows((prev) => prev.map((s) => (s.id === currentId ? { ...s, progress: Math.min(100, s.progress + rate) } : s)));
-    }, 600);
-    return () => clearInterval(id);
-  }, [playing, currentId, rate]);
+  const listened = mmss(positionOf(playback, 'podcast', currentId));
+  const setRate = (r) => setOption('podcast', 'rate', r);
+  const listen = (key) => play('podcast', key);
 
   return (
     <AppFrame
@@ -642,9 +659,9 @@ export function PodcastApp() {
             return u.length ? u.map((s) => `- ${s.title}: ${s.ep}`).join('\n') : 'Everything is started.';
           }
           if (/speed|rate/.test(q)) { const n = parseFloat(q.replace(/[^\d.]/g, '')); if (n) { setRate(n); return `Speed ${n}×.`; } }
-          if (/pause/.test(q)) { setPlaying(false); return 'Paused.'; }
+          if (/pause/.test(q)) { pause('podcast'); return 'Paused.'; }
           const hit = shows.find((s) => q.includes(s.title.toLowerCase().split(' ')[0]));
-          if (hit) { setCurrentId(hit.id); setPlaying(true); return `Playing "${hit.ep}".`; }
+          if (hit) { listen(hit.id); return `Playing "${hit.ep}".`; }
           return null;
         },
       }}
@@ -657,9 +674,9 @@ export function PodcastApp() {
           <Meter value={current.progress} />
           <div className="flex items-center gap-2 mt-2">
             <Muted className="text-[10px] font-mono">
-              {Math.round((current.progress / 100) * current.len)} / {current.len} min
+              {listened} / {current.len} min
             </Muted>
-            <Button variant="accent" className="ml-auto" onClick={() => setPlaying((p) => !p)}>
+            <Button variant="accent" className="ml-auto" onClick={() => toggle('podcast')}>
               {playing ? <Pause size={13} /> : <Play size={13} />} {playing ? 'Pause' : 'Play'}
             </Button>
           </div>
@@ -667,7 +684,7 @@ export function PodcastApp() {
         <div>
           <SectionTitle>Library</SectionTitle>
           {shows.map((s) => (
-            <Row key={s.id} selected={s.id === currentId} onClick={() => { setCurrentId(s.id); setPlaying(true); }}>
+            <Row key={s.id} selected={s.id === currentId} onClick={() => listen(s.id)}>
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="text-[12px] truncate">{s.ep}</div>

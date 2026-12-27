@@ -7,6 +7,7 @@ import {
   SHADOW_LEVELS,
   MOTION_LEVELS,
   MOTION_EFFECTS,
+  isHexColor,
 } from './services/theme.js';
 import { read, write } from './services/persistence.js';
 import { dispatch, actions } from './kernel/index.js';
@@ -37,6 +38,9 @@ const ThemeContext = createContext(null);
 
 const STORAGE_SLICE = 'theme';
 
+const switchPreset = (prev, key) =>
+  normalizeTheme({ ...PRESETS[key], accentOverride: prev.accentOverride, motion: prev.motion });
+
 export function ThemeProvider({ children }) {
   const [theme, setThemeState] = useState(() => {
     const saved = read(STORAGE_SLICE, null);
@@ -47,22 +51,42 @@ export function ThemeProvider({ children }) {
   useEffect(() => {
     applyTheme(theme);
     write(STORAGE_SLICE, theme);
-    // The window gap is a theme token, so tiled windows need new rectangles.
-    dispatch(actions.retileAll());
   }, [theme]);
 
-  /** Replace the theme wholesale (a preset, or an imported one). */
+  // The window gap is a theme token, so tiled windows need new rectangles.
+  // Keyed on the geometry alone: dragging a colour picker must not retile.
+  useEffect(() => {
+    dispatch(actions.retileAll());
+  }, [theme.windowGap, theme.tileGap, theme.borderWidth]);
+
+  /**
+   * Replace the theme. A preset key keeps what belongs to the user rather than
+   * to the look: a chosen accent and the motion settings.
+   */
   const setTheme = useCallback((next) => {
-    if (typeof next === 'string') {
-      const preset = PRESETS[next];
-      if (!preset) {
-        console.warn(`[theme] unknown preset "${next}"`);
-        return;
-      }
-      setThemeState(normalizeTheme(preset));
+    if (typeof next !== 'string') {
+      setThemeState(normalizeTheme(next));
       return;
     }
-    setThemeState(normalizeTheme(next));
+    if (!PRESETS[next]) {
+      console.warn(`[theme] unknown preset "${next}"`);
+      return;
+    }
+    setThemeState((prev) => switchPreset(prev, next));
+  }, []);
+
+  /** Choose an accent for every theme; null returns to the preset's own. */
+  const setAccent = useCallback((value) => {
+    if (value !== null && !isHexColor(value)) return;
+    setThemeState((prev) => {
+      if (value !== null) return normalizeTheme({ ...prev, accentOverride: value });
+      const { accent, accentText } = (PRESETS[prev.preset] || DEFAULT_THEME).colors;
+      return normalizeTheme({
+        ...prev,
+        accentOverride: null,
+        colors: { ...prev.colors, accent, accentText },
+      });
+    });
   }, []);
 
   /** Patch part of the theme — colors merge, everything else replaces. */
@@ -79,13 +103,16 @@ export function ThemeProvider({ children }) {
 
   /** Set one colour token. */
   const setColor = useCallback((key, value) => {
-    updateTheme({ colors: { [key]: value } });
-  }, [updateTheme]);
+    if (key === 'accent') setAccent(value);
+    // A hand-picked label colour has to outrank the computed one.
+    else if (key === 'accentText') updateTheme({ accentOverride: null, colors: { accentText: value } });
+    else updateTheme({ colors: { [key]: value } });
+  }, [setAccent, updateTheme]);
 
   const resetTheme = useCallback(() => setThemeState(normalizeTheme(DEFAULT_THEME)), []);
 
   const toggleLightDark = useCallback(() => {
-    setThemeState((prev) => normalizeTheme(prev.mode === 'light' ? PRESETS.dark : PRESETS.light));
+    setThemeState((prev) => switchPreset(prev, prev.mode === 'light' ? 'dark' : 'light'));
   }, []);
 
   const getColor = useCallback((key) => theme.colors[key], [theme]);
@@ -101,6 +128,7 @@ export function ThemeProvider({ children }) {
     setTheme,
     updateTheme,
     setColor,
+    setAccent,
     resetTheme,
     toggleLightDark,
 
@@ -111,7 +139,7 @@ export function ThemeProvider({ children }) {
     isDark: theme.mode === 'dark',
     getColor,
     themes,
-  }), [theme, setTheme, updateTheme, setColor, resetTheme, toggleLightDark, getColor]);
+  }), [theme, setTheme, updateTheme, setColor, setAccent, resetTheme, toggleLightDark, getColor]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

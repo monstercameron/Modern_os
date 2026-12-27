@@ -45,7 +45,8 @@ export function useGridNavigation({ items, containerRef, itemSelector = '[data-t
     const target = all[index];
     if (target?.el) {
       target.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      target.el.focus?.({ preventScroll: true });
+      // A tile that holds controls of its own names the one that stands for it.
+      (target.el.querySelector('[data-tile-open]') || target.el).focus?.({ preventScroll: true });
     }
   }, [rects]);
 
@@ -136,7 +137,11 @@ export function useGridNavigation({ items, containerRef, itemSelector = '[data-t
 
   const reset = useCallback(() => setActiveIndex(-1), []);
 
-  return { activeIndex, setActiveIndex: focusIndex, handleKey, reset, move };
+  /*
+   * `select` only marks the item: for when focus is already on it, or on
+   * something inside it, which focusing it again would steal.
+   */
+  return { activeIndex, setActiveIndex: focusIndex, select: setActiveIndex, handleKey, reset, move };
 }
 
 export default useGridNavigation;

@@ -6,8 +6,14 @@ import { CONTEXT_TYPES, MENU_ACTIONS } from "../utils/contextMenuStateMachine.js
 import eventBus, { TOPICS } from "../utils/eventBus.js";
 import { TileContent } from "../features/tiles/content/index.jsx";
 import { useMotion } from "../hooks/useMotion.js";
+import { resolveTileLiveliness } from "../features/tiles/tileLiveliness.js";
 import { useTileFeed } from "../features/tiles/useTileFeed.js";
-import { AttentionRing, TileProgress, StatusDot } from "../features/tiles/motionKit.jsx";
+import { usePressBoost, pressScale } from "../features/tiles/pressTilt.js";
+import { MoreHorizontal } from "lucide-react";
+import { AttentionRing, TileProgress, StatusDot, LaunchHint, useClickBursts } from "../features/tiles/motionKit.jsx";
+import { dispatch, actions } from "../kernel/index.js";
+import { useTileWindows } from "../features/tiles/useTileWindows.jsx";
+import { TileTab } from "../features/tiles/tileTab.js";
 
 const SPRING = { type: 'spring', stiffness: 400, damping: 30, mass: 0.8 };
 
@@ -27,12 +33,28 @@ export const Tile = memo(function Tile({
   onUpdateSize,
   animatingBadge = false,
   focused = false,
+  tabbable = focused,
   onFocusRequest,
+  zoom = 1,
+  size = app.size,
+  colWidth,
+  rowHeight,
+  gap,
+  dragging = false,
 }) {
+  // What this tile has room for; `app.size` is the span as fitted to the board.
+  const resolved = resolveTileLiveliness({ size: app.size, colWidth, rowHeight, gap, zoom });
+  // A screen that cannot hover would never reveal hover controls.
+  const liveliness = resolved.controls.visibility === 'hover' && window.matchMedia?.('(hover: none)').matches
+    ? { ...resolved, controls: { ...resolved.controls, visibility: 'always' } }
+    : resolved;
+  const { controls, faceZoom, tier } = liveliness;
   const [hovered, setHovered] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const [longPressed, setLongPressed] = useState(false);
   const longPressTimeout = useRef(null);
+  const [pressed, setPressed] = useState(false);
+  const [overControl, setOverControl] = useState(false);
+  const [bursts, spawnBurst] = useClickBursts();
   const tileRef = useRef(null);
   const motionSettings = useMotion();
 
@@ -64,9 +86,10 @@ export const Tile = memo(function Tile({
   const sx = useSpring(px, springCfg);
   const sy = useSpring(py, springCfg);
 
-  const MAX_TILT = 8; // degrees
-  const rotateY = useTransform(sx, [-0.5, 0.5], [-MAX_TILT, MAX_TILT]);
-  const rotateX = useTransform(sy, [-0.5, 0.5], [MAX_TILT, -MAX_TILT]);
+  const MAX_TILT = 8; // degrees, on hover; a press tips further
+  const boost = usePressBoost(pressed, MAX_TILT, motionSettings.speed);
+  const rotateY = useTransform([sx, boost], ([x, b]) => x * 2 * MAX_TILT * b);
+  const rotateX = useTransform([sy, boost], ([y, b]) => -y * 2 * MAX_TILT * b);
 
   // The gloss is a wide highlight that slides opposite the tilt, the way a
   // sheen moves across a card held up to a light.
@@ -76,6 +99,29 @@ export const Tile = memo(function Tile({
     [sx, sy],
     ([x, y]) => 0.18 + Math.min(0.28, (Math.abs(x) + Math.abs(y)) * 0.45)
   );
+
+  // The spotlight follows the pointer; the gloss below moves against it.
+  const spotX = useTransform(sx, [-0.5, 0.5], ['-50%', '50%']);
+  const spotY = useTransform(sy, [-0.5, 0.5], ['-50%', '50%']);
+
+  /** Where an event landed, as fractions of the tile. */
+  const pointIn = useCallback((e) => {
+    const r = tileRef.current.getBoundingClientRect();
+    // Keyboard activations carry no coordinates; use the middle.
+    if (!e.clientX && !e.clientY) return [0.5, 0.5];
+    const clamp = (n) => Math.min(1, Math.max(0, n));
+    return [clamp((e.clientX - r.left) / r.width), clamp((e.clientY - r.top) / r.height)];
+  }, []);
+
+  /** The inline control under an event, if any. */
+  const controlAt = (e) => e.target.closest?.('[data-tile-control]');
+
+  // Capture phase: controls stop their clicks from reaching the tile. The
+  // contains() check skips the context menu, which is portalled elsewhere.
+  const handleClickCapture = useCallback((e) => {
+    if (isEditMode || longPressed || !tileRef.current.contains(e.target)) return;
+    spawnBurst(...pointIn(e), controlAt(e) ? 'control' : 'launch');
+  }, [isEditMode, longPressed, pointIn, spawnBurst]);
 
   const handlePointerMove = useCallback((e) => {
     if (!tiltEnabled) return;
@@ -96,41 +142,60 @@ export const Tile = memo(function Tile({
     handleContextMenu: handleTileContextMenu,
     handleCloseMenu: closeTileMenu,
     handleSelectItem: handleTileMenuSelect,
+    isMenuVisible: menuOpen,
   } = useContextMenu(CONTEXT_TYPES.TILE, { appId: app.id, appTitle: app.title });
+  // The app's windows: the mark and bar on the tile, and their part of the menu.
+  const appWindowControls = useTileWindows({
+    app, liveliness, hovered, menuOpen, hidden: isEditMode || dragging, onOpen,
+  });
 
   const handleTileAction = useCallback((item) => {
     switch (item.action) {
       case MENU_ACTIONS.OPEN:
         onOpen(app, {});
         break;
+      case MENU_ACTIONS.FLOAT:
+        appWindowControls.float();
+        break;
+      case MENU_ACTIONS.WINDOW:
+        appWindowControls.run(item.run);
+        break;
+      case MENU_ACTIONS.SET_TILE_SIZE:
+        onUpdateSize(app.id, `col-span-${item.cols} row-span-${item.rows}`);
+        break;
       case MENU_ACTIONS.RESIZE_TILE:
-        // Resize is handled by the desktop, which owns edit mode.
+        // Resize mode is handled by the desktop, which owns edit mode.
         eventBus.publish(TOPICS.TILE_LONG_PRESS, { appId: app.id });
         break;
-      case MENU_ACTIONS.PIN:
-        eventBus.publish(TOPICS.CONTEXT_MENU_ACTION, { action: 'tilePin', appId: app.id });
+      case MENU_ACTIONS.CONFIGURE_TILE:
+        onOpen('tileconfig', {});
         break;
-      case MENU_ACTIONS.PROPERTIES:
-        eventBus.publish(TOPICS.CONTEXT_MENU_ACTION, { action: 'tileProperties', appId: app.id });
-        break;
-      case MENU_ACTIONS.UNINSTALL:
-        eventBus.publish(TOPICS.CONTEXT_MENU_ACTION, { action: 'tileUninstall', appId: app.id });
+      case MENU_ACTIONS.CLEAR_BADGE:
+        dispatch(actions.clearBadge(app.id));
         break;
       default:
         break;
     }
-  }, [app, onOpen]);
+  }, [app, onOpen, onUpdateSize, appWindowControls]);
 
   const handlePointerDown = useCallback((e) => {
     if (e.button !== 0) return;
+    clearTimeout(longPressTimeout.current);
+    // A second finger is a pinch, not a long press.
+    if (e.isPrimary === false) return;
     setLongPressed(false);
+    setPressed(true);
+    // Touch never moved over the tile first, so aim the tilt here.
+    handlePointerMove(e);
     longPressTimeout.current = setTimeout(() => {
+      if (tileRef.current?.closest('[data-pinched], [data-dragging]')) return;
       setLongPressed(true);
       eventBus.publish(TOPICS.TILE_LONG_PRESS, { appId: app.id });
     }, 800);
-  }, [app.id]);
+  }, [app.id, handlePointerMove]);
 
   const handlePointerUp = useCallback(() => {
+    setPressed(false);
     if (longPressTimeout.current) {
       clearTimeout(longPressTimeout.current);
       longPressTimeout.current = null;
@@ -142,8 +207,23 @@ export const Tile = memo(function Tile({
   }, [onUpdateSize, app.id]);
 
   const handleDone = useCallback(() => {
+    // The overlay, and the focused button in it, are about to go.
+    tileRef.current?.querySelector('[data-tile-open]')?.focus({ preventScroll: true });
     eventBus.publish(TOPICS.TILE_EDIT_EXIT);
   }, []);
+
+  const openMenuFromButton = useCallback((e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    handleTileContextMenu({
+      clientX: e.clientX || r.left,
+      clientY: e.clientY || r.bottom,
+      preventDefault: () => e.preventDefault(),
+      stopPropagation: () => e.stopPropagation(),
+    });
+  }, [handleTileContextMenu]);
+
+  const showMenuButton = controls.showCornerMenu && !isEditMode;
+  const menuButtonVisible = hovered || focused;
 
   const handleOpen = useCallback((e) => {
     if (longPressed) return;
@@ -154,40 +234,71 @@ export const Tile = memo(function Tile({
   }, [onOpen, app, longPressed]);
 
   return (
+    <TileTab.Provider value={tabbable}>
     <motion.div
       ref={tileRef}
       data-tile={app.id}
+      data-tile-shape={liveliness.shape}
+      data-tile-liveliness={liveliness.level}
+      data-controls-layout={controls.layout}
+      title={tier === 0 ? app.title : undefined}
       onClick={handleOpen}
-      onContextMenu={(e) => handleTileContextMenu(e)}
+      onContextMenu={(e) => {
+        // Touch long-press and Ctrl+click arrive here with the timer running.
+        handlePointerUp();
+        if (tileRef.current.contains(e.target)) spawnBurst(...pointIn(e), 'menu');
+        handleTileContextMenu(e);
+      }}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onPointerLeave={handlePointerUp}
+      onPointerOver={(e) => setOverControl(Boolean(controlAt(e)))}
+      onClickCapture={handleClickCapture}
       onPointerMove={handlePointerMove}
       onHoverStart={() => setHovered(true)}
       onHoverEnd={() => { setHovered(false); resetTilt(); }}
       onFocus={() => onFocusRequest?.()}
-      whileHover={tiltEnabled ? { scale: 1.03, y: -2 } : undefined}
-      animate={focused && tiltEnabled ? { scale: 1.04 } : { scale: 1 }}
+      data-pressed={pressed ? 'true' : undefined}
+      // Metro push-in: a held tile sinks, still tilted toward the pointer.
+      whileHover={tiltEnabled ? (pressed ? { scale: pressScale(px.get(), py.get()), y: 0 } : { scale: 1.03, y: -2 }) : undefined}
+      animate={{ scale: !tiltEnabled ? 1 : pressed ? pressScale(px.get(), py.get()) : focused ? 1.04 : 1 }}
       transition={motionSettings.spring('fast')}
-      // Keyboard-reachable, and the selected tile is the only stop in the
-      // tab order so Tab does not walk all 35 tiles.
-      tabIndex={focused ? 0 : -1}
-      role="button"
+      // A group, not a button: it holds buttons of its own. The one that opens
+      // the app is the first child.
+      tabIndex={-1}
+      role="group"
       aria-label={app.title}
       data-focused={focused ? 'true' : 'false'}
       style={{
+        '--tile-zoom': zoom,
+        padding: liveliness.padding,
         ...(tiltEnabled ? {
           rotateX,
           rotateY,
           transformPerspective: 700,
           transformStyle: 'preserve-3d',
         } : {}),
-        // The focus ring sits outside the tile so it survives overflow-hidden.
-        boxShadow: focused
-          ? '0 0 0 2px var(--theme-background), 0 0 0 4px var(--theme-accent)'
-          : undefined,
+        opacity: dragging ? 0.35 : 1,
+        // Outside the tile, so the focus ring survives overflow-hidden.
+        boxShadow: focused ? '0 0 0 2px var(--theme-background), 0 0 0 4px var(--theme-accent)' : undefined,
       }}
-      className={`relative ${app.size} ${app.color} overflow-hidden p-3 flex flex-col text-left text-white cursor-pointer border border-black/20 outline-none`}
+      className={`relative ${app.size} ${app.color} overflow-hidden flex flex-col text-left text-white ${pressed ? 'cursor-grab' : 'cursor-pointer'} border border-black/20 outline-none`}
     >
+      {/*
+        What the keyboard and a screen reader press to open the app. It takes no
+        pointer, and its click reaches the tile like any other. Only the
+        selected tile's is in the tab order, so Tab does not walk the board.
+      */}
+      <button
+        type="button"
+        data-tile-open
+        tabIndex={tabbable ? 0 : -1}
+        aria-label={app.title}
+        aria-description={[badge ? `${badge} new` : null, appWindowControls.summary].filter(Boolean).join(', ') || undefined}
+        className="pointer-events-none absolute inset-0 opacity-0"
+      />
+
       {/* Specular gloss that follows the tilt. */}
       {tiltEnabled && hovered && (
         <motion.span
@@ -236,22 +347,40 @@ export const Tile = memo(function Tile({
         style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,.16), inset 0 -1px 0 rgba(0,0,0,.18)' }}
       />
 
+      {/* A highlight directly under the pointer. */}
+      {tiltEnabled && hovered && (
+        <motion.span
+          data-tile-spotlight
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[1]"
+          style={{
+            x: spotX,
+            y: spotY,
+            background: 'radial-gradient(circle at center, rgba(255,255,255,.22), rgba(255,255,255,0) 38%)',
+          }}
+        />
+      )}
+
       <AttentionRing active={attention} />
 
       {/*
         The state light lives on the frame, not in the faces, so a tile reports
         healthy / syncing / needs-you whether or not anyone wrote it a face.
       */}
-      {feed.data?.status && (
+      {tier > 0 && feed.data?.status && !(showMenuButton && menuButtonVisible) && (
         <span className="absolute top-2 right-2 z-[3]">
           <StatusDot status={feed.data.status} />
         </span>
       )}
 
+      {/* Ahead of the face, so Tab reaches the bar at the top first. */}
+      {appWindowControls.node}
+
       {/* Content sits above the tile face so the tilt reads as depth. */}
       <div
-        className="relative z-[2] flex flex-col h-full"
-        style={tiltEnabled ? { transform: 'translateZ(18px)' } : undefined}
+        data-tile-face
+        className="relative z-[2] flex flex-col h-full min-h-0"
+        style={{ zoom: faceZoom, ...(tiltEnabled ? { transform: 'translateZ(18px)' } : {}) }}
       >
         <TileContent
           app={app}
@@ -259,18 +388,43 @@ export const Tile = memo(function Tile({
           badge={badge}
           hovered={hovered}
           badgePulse={animatingBadge}
-          playing={playing}
-          setPlaying={setPlaying}
-          onQuick={onQuick}
+          // A face says what to do; which app it means is the tile's own.
+          onQuick={(data) => onQuick?.(app.id, data)}
+          focused={focused}
+          liveliness={liveliness}
         />
       </div>
 
+      {tier > 0 && !isEditMode && <LaunchHint visible={hovered && !overControl} />}
+
+      {showMenuButton && (
+        <button
+          type="button"
+          data-tile-control
+          tabIndex={-1}
+          aria-label={`Tile menu for ${app.title}`}
+          title="Tile menu"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); openMenuFromButton(e); }}
+          className="cursor-pointer absolute top-px right-px z-[3] p-px rounded-sm bg-black/25 hover:bg-black/50 hover:scale-125 transition"
+          style={{ opacity: menuButtonVisible ? 1 : 0, pointerEvents: menuButtonVisible ? 'auto' : 'none' }}
+        >
+          <MoreHorizontal size={12} />
+        </button>
+      )}
+
+      {bursts}
+
       {isEditMode && (
         <motion.div
+          data-edit-overlay
+          role="group"
+          aria-label={`Resize ${app.title}`}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          className="absolute inset-0 bg-black/50 flex flex-col items-center justify-center gap-2 p-2"
+          className="absolute inset-0 z-[5] cursor-grab bg-black/50 flex flex-col items-center justify-center gap-2 p-2"
           onClick={(e) => e.stopPropagation()}
+          style={{ zoom: Math.min(1, zoom) }}
         >
           <div className="text-white text-xs font-semibold mb-1">Resize Tile</div>
           <div className="grid grid-cols-3 gap-1">
@@ -278,8 +432,10 @@ export const Tile = memo(function Tile({
               [1, 2, 3].map((rows) => (
                 <button
                   key={`${cols}x${rows}`}
+                  tabIndex={tabbable ? 0 : -1}
+                  aria-pressed={size === `col-span-${cols} row-span-${rows}`}
                   onClick={() => handleSizeChange(cols, rows)}
-                  className="px-2 py-1 bg-white/20 text-white text-[10px] hover:bg-white/30"
+                  className="cursor-pointer px-2 py-1 bg-white/20 text-white text-[10px] hover:bg-white/30"
                 >
                   {cols}x{rows}
                 </button>
@@ -287,18 +443,23 @@ export const Tile = memo(function Tile({
             )}
           </div>
           <button
+            tabIndex={tabbable ? 0 : -1}
             onClick={handleDone}
-            className="px-3 py-1 bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
+            className="cursor-pointer px-3 py-1 bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
           >
             Done
           </button>
         </motion.div>
       )}
 
-      <TileProgress value={feed.data?.progress ?? null} />
+      <TileProgress value={liveliness.feed.detail === 'none' ? null : feed.data?.progress ?? null} />
 
       <ContextMenu
-        contextMenuState={tileContextMenu}
+        // Size, badge and windows are read live: each can change while it is open.
+        contextMenuState={{
+          ...tileContextMenu,
+          metadata: { ...tileContextMenu.metadata, size, badge, ...appWindowControls.menuMetadata },
+        }}
         onClose={closeTileMenu}
         onSelectItem={(item) => {
           handleTileMenuSelect(item);
@@ -306,5 +467,6 @@ export const Tile = memo(function Tile({
         }}
       />
     </motion.div>
+    </TileTab.Provider>
   );
 });

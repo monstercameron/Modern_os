@@ -53,6 +53,7 @@ export const MENU_ACTIONS = {
   SNAP_RIGHT: 'snapRight',
   SNAP_TOP: 'snapTop',
   SNAP_BOTTOM: 'snapBottom',
+  CENTER: 'centerOnScreen',
   MOVE: 'move',
   RESIZE: 'resize',
   ABOUT: 'about',
@@ -63,11 +64,17 @@ export const MENU_ACTIONS = {
   
   // Tile context
   OPEN: 'open',
+  FLOAT: 'float',
   PIN: 'pin',
   UNPIN: 'unpin',
   PROPERTIES: 'properties',
   UNINSTALL: 'uninstall',
   RESIZE_TILE: 'resizeTile',
+  SET_TILE_SIZE: 'setTileSize',
+  CONFIGURE_TILE: 'configureTile',
+  CLEAR_BADGE: 'clearBadge',
+  /** Something done to the app's windows; the item's `run` says what. */
+  WINDOW: 'tileWindow',
   
   // Browser context
   BACK: 'back',
@@ -82,6 +89,32 @@ export const MENU_ACTIONS = {
   OPEN_LINK: 'openLink',
   OPEN_LINK_NEW_TAB: 'openLinkNewTab',
   COPY_LINK: 'copyLink',
+};
+
+const TILE_SIZE_PRESETS = [
+  [1, 1, 'Small'],
+  [2, 1, 'Wide'],
+  [2, 2, 'Large'],
+  [3, 2, 'Extra Wide'],
+].map(([cols, rows, name]) => ({
+  id: `size-${cols}x${rows}`,
+  label: `${name} ${cols}×${rows}`,
+  action: MENU_ACTIONS.SET_TILE_SIZE,
+  icon: '▦',
+  cols,
+  rows,
+}));
+
+/** The way back for a window hung off the screen; the taskbar has it too. */
+const CENTER_ITEM = {
+  id: 'center', label: 'Center on screen', action: MENU_ACTIONS.CENTER, icon: '◎', condition: 'centerable',
+};
+
+/** Says what Float will do, by the app's window (see features/wm/floatApp). */
+const FLOAT_LABELS = {
+  none: 'Open Floating',
+  tiled: 'Float Window',
+  floating: 'Focus Floating Window',
 };
 
 /**
@@ -108,6 +141,7 @@ const CONTEXT_MENU_DEFINITIONS = {
   [CONTEXT_TYPES.TASKBAR_ITEM]: [
     { id: 'minimize', label: 'Minimize', action: MENU_ACTIONS.MINIMIZE, icon: '−' },
     { id: 'maximize', label: 'Maximize', action: MENU_ACTIONS.MAXIMIZE, icon: '□' },
+    CENTER_ITEM,
     { id: 'separator-1', type: 'separator' },
     { id: 'close', label: 'Close', action: MENU_ACTIONS.CLOSE, icon: '✕' },
   ],
@@ -121,6 +155,7 @@ const CONTEXT_MENU_DEFINITIONS = {
     { id: 'snapRight', label: 'Snap Right', action: MENU_ACTIONS.SNAP_RIGHT, icon: '▶' },
     { id: 'snapTop', label: 'Snap Top', action: MENU_ACTIONS.SNAP_TOP, icon: '▲' },
     { id: 'snapBottom', label: 'Snap Bottom', action: MENU_ACTIONS.SNAP_BOTTOM, icon: '▼' },
+    CENTER_ITEM,
     { id: 'separator-2', type: 'separator' },
     { id: 'move', label: 'Move', action: MENU_ACTIONS.MOVE, icon: '✥', condition: 'notFullscreen' },
     { id: 'resize', label: 'Resize', action: MENU_ACTIONS.RESIZE, icon: '⤡', condition: 'notFullscreen' },
@@ -131,13 +166,23 @@ const CONTEXT_MENU_DEFINITIONS = {
   
   [CONTEXT_TYPES.TILE]: [
     { id: 'open', label: 'Open', action: MENU_ACTIONS.OPEN, icon: '▶' },
+    { id: 'float', label: FLOAT_LABELS.none, action: MENU_ACTIONS.FLOAT, icon: '❐' },
     { id: 'separator-1', type: 'separator' },
-    { id: 'pin', label: 'Pin to Start', action: MENU_ACTIONS.PIN, icon: '📌' },
+    {
+      id: 'resize-menu',
+      label: 'Resize',
+      icon: '⤡',
+      submenu: [
+        ...TILE_SIZE_PRESETS,
+        { id: 'separator-resize', type: 'separator' },
+        { id: 'resize', label: 'Enter Resize Mode', action: MENU_ACTIONS.RESIZE_TILE, icon: '⤡' },
+      ],
+    },
+    // Filled from metadata.windowMenu (features/wm/tileWindows).
+    { id: 'window-slot', slot: 'windowMenu' },
     { id: 'separator-2', type: 'separator' },
-    { id: 'resize', label: 'Resize Tile', action: MENU_ACTIONS.RESIZE_TILE, icon: '⤡' },
-    { id: 'properties', label: 'Properties', action: MENU_ACTIONS.PROPERTIES, icon: '✎' },
-    { id: 'separator-3', type: 'separator' },
-    { id: 'uninstall', label: 'Uninstall', action: MENU_ACTIONS.UNINSTALL, icon: '🗑️' },
+    { id: 'configure', label: 'Configure Tile', action: MENU_ACTIONS.CONFIGURE_TILE, icon: '✎' },
+    { id: 'clearBadge', label: 'Clear Notifications', action: MENU_ACTIONS.CLEAR_BADGE, icon: '🔕', condition: 'hasBadge' },
   ],
   
   [CONTEXT_TYPES.BROWSER]: [
@@ -192,13 +237,35 @@ export function createContextMenuState(contextType, metadata = {}) {
 export function getMenuItems(contextState) {
   const definitions = CONTEXT_MENU_DEFINITIONS[contextState.contextType] || [];
   
-  return definitions.filter(item => {
+  return resolveItems(definitions, contextState.metadata);
+}
+
+/** Apply the metadata to a list of items, and to their submenus. */
+function resolveItems(definitions, metadata) {
+  const { size, floatState, floatTarget } = metadata;
+  const filled = definitions.flatMap(item => (item.slot ? metadata[item.slot] ?? [] : [item]));
+  const marked = filled.map(item => {
+    if (item.submenu) return { ...item, submenu: resolveItems(item.submenu, metadata) };
+    if (item.action === MENU_ACTIONS.FLOAT) {
+      // With several windows, the number says which one.
+      const label = FLOAT_LABELS[floatState] ?? item.label;
+      return { ...item, label: floatTarget ? `${label} ${floatTarget}` : label };
+    }
+    // Mark the preset matching the tile's current size.
+    if (item.action === MENU_ACTIONS.SET_TILE_SIZE && size !== undefined) {
+      return { ...item, checked: item.cols === Number(/col-span-(\d+)/.exec(size)?.[1] || 1)
+        && item.rows === Number(/row-span-(\d+)/.exec(size)?.[1] || 1) };
+    }
+    return item;
+  });
+
+  return marked.filter(item => {
     // If no condition, include the item
     if (!item.condition) return true;
     
     // Check conditions based on metadata
     const { condition } = item;
-    const { isMinimized, isMaximized, isFullscreen } = contextState.metadata;
+    const { isMinimized, isMaximized, isFullscreen } = metadata;
     
     switch (condition) {
       case 'notMinimized':
@@ -209,8 +276,13 @@ export function getMenuItems(contextState) {
         return !isMaximized;
       case 'maximized':
         return isMaximized;
+      case 'hasBadge':
+        return metadata.badge > 0;
       case 'notFullscreen':
         return !isFullscreen;
+      // Tiles are the layout's to place, and a maximized window fills the screen.
+      case 'centerable':
+        return !!metadata.isFloating && !isMaximized;
       default:
         return true;
     }

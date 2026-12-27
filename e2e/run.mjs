@@ -271,22 +271,33 @@ async function main() {
   await reset();
   await openApps(['terminal']);
   await mod('KeyV');
-  const box = await page.$eval('[data-window] [data-titlebar]', (el) => {
+  // The title bar does not move a window; only the grab handle does.
+  const centre = (sel) => page.$eval(sel, (el) => {
     const r = el.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  }).catch(() => null);
-  if (box) {
-    const startB = (await state()).windows[0].b;
-    await page.mouse.move(box.x, box.y);
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2, left: r.x };
+  });
+  const dragFrom = async (at) => {
+    const from = (await state()).windows[0].b;
+    await page.mouse.move(at.x, at.y);
+    // The controls take no click until just after they have shown.
+    await sleep(350);
     await page.mouse.down();
-    await page.mouse.move(box.x - 200, box.y + 120, { steps: 12 });
+    await page.mouse.move(at.x - 150, at.y + 60, { steps: 12 });
     await page.mouse.up();
     await sleep(700);
-    const endB = (await state()).windows[0].b;
-    check('dragging a floating window by its title bar moves it',
-      startB.x !== endB.x || startB.y !== endB.y,
-      `${JSON.stringify(startB)} -> ${JSON.stringify(endB)}`);
-  }
+    return { from, to: (await state()).windows[0].b };
+  };
+  const bar = await centre('[data-window] [data-titlebar]');
+  let drag = await dragFrom({ x: bar.left + 80, y: bar.y });
+  check('dragging a floating window by its title bar leaves it where it is',
+    JSON.stringify(drag.from) === JSON.stringify(drag.to),
+    `${JSON.stringify(drag.from)} -> ${JSON.stringify(drag.to)}`);
+
+  drag = await dragFrom(await centre('[data-window] [data-drag-handle]'));
+  check('dragging its grab handle moves it',
+    drag.from.x !== drag.to.x || drag.from.y !== drag.to.y,
+    `${JSON.stringify(drag.from)} -> ${JSON.stringify(drag.to)}`);
+  check('and does not tile it', (await state()).windows[0].floating === true);
 
   // -------------------------------------------------------------- no errors
   console.log('\nhealth');

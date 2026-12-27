@@ -1,6 +1,119 @@
 @import "tailwindcss";
 
 /*
+ * ---------------------------------------------------------------------------
+ * Cursors
+ *
+ * Tailwind v4 leaves buttons on the arrow, so what can be clicked is restated
+ * here. It is all in the base layer and mostly zero-specificity (:where), so a
+ * cursor-* utility on a component still wins. Order matters: disabled comes
+ * last and beats both the defaults and the data-cursor hooks.
+ * ---------------------------------------------------------------------------
+ */
+@layer base {
+  :where(
+    button,
+    [role='button'],
+    [role='menuitem'],
+    [role='menuitemcheckbox'],
+    [role='menuitemradio'],
+    [role='tab'],
+    [role='switch'],
+    [role='option'],
+    summary,
+    a[href],
+    select,
+    input[type='button'],
+    input[type='submit'],
+    input[type='reset'],
+    input[type='checkbox'],
+    input[type='radio'],
+    input[type='color'],
+    input[type='file']
+  ),
+  :where(label:has(input:is([type='checkbox'], [type='radio']):not(:disabled))) {
+    cursor: pointer;
+  }
+
+  :where(
+    textarea,
+    input:not(
+      [type='button'],
+      [type='submit'],
+      [type='reset'],
+      [type='checkbox'],
+      [type='radio'],
+      [type='color'],
+      [type='file'],
+      [type='range']
+    ),
+    [contenteditable]:not([contenteditable='false'])
+  ) {
+    cursor: text;
+  }
+
+  :where(input[type='range']) {
+    cursor: ew-resize;
+  }
+  input[type='range']:not(:disabled)::-webkit-slider-thumb {
+    cursor: grab;
+  }
+  input[type='range']:not(:disabled)::-webkit-slider-thumb:active {
+    cursor: grabbing;
+  }
+  input[type='range']:not(:disabled)::-moz-range-thumb {
+    cursor: grab;
+  }
+  input[type='range']:not(:disabled)::-moz-range-thumb:active {
+    cursor: grabbing;
+  }
+
+  /* Semantic hooks for elements whose tag does not say what they do. */
+  [data-cursor='move'] {
+    cursor: move;
+  }
+  [data-cursor='grab'] {
+    cursor: grab;
+  }
+  [data-cursor='grabbing'] {
+    cursor: grabbing;
+  }
+  [data-cursor='close'],
+  [data-cursor='minimize'],
+  [data-cursor='maximize'] {
+    cursor: pointer;
+  }
+  [data-cursor='zoom'] {
+    cursor: zoom-in;
+  }
+  [data-cursor='context-menu'] {
+    cursor: context-menu;
+  }
+
+  :where(button, input, select, textarea, [role='button']):disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  /* A gesture in flight owns the cursor everywhere (utils/cursorLock.js). */
+  :root[data-cursor-lock='grabbing'] * {
+    cursor: grabbing !important;
+  }
+  :root[data-cursor-lock='ns-resize'] * {
+    cursor: ns-resize !important;
+  }
+  :root[data-cursor-lock='ew-resize'] * {
+    cursor: ew-resize !important;
+  }
+  :root[data-cursor-lock='nesw-resize'] * {
+    cursor: nesw-resize !important;
+  }
+  :root[data-cursor-lock='nwse-resize'] * {
+    cursor: nwse-resize !important;
+  }
+}
+
+/*
  * Boot values. services/theme.js overwrites all of these on the document root
  * as soon as the ThemeProvider mounts; they exist so the first paint is not
  * unstyled.
@@ -19,6 +132,18 @@
   --theme-danger: #f43f5e;
   --theme-success: #22c55e;
   --theme-overlay: rgba(0, 0, 0, 0.55);
+  --theme-danger-text: #0b1220;
+  --theme-surface-elevated: #38383b;
+  --theme-chrome-bg: var(--theme-surface);
+  --theme-chrome-border: var(--theme-border);
+  --theme-control-bg: color-mix(in srgb, #e0e0e0 7%, transparent);
+  --theme-control-hover: color-mix(in srgb, #e0e0e0 13%, transparent);
+  --theme-control-active: color-mix(in srgb, #e0e0e0 21%, transparent);
+  --theme-control-border: color-mix(in srgb, #e0e0e0 18%, transparent);
+  --theme-focus-ring: #60a5fa;
+
+  /* Native checkboxes, radios and slider thumbs follow the accent. */
+  accent-color: var(--theme-accent);
 
   --theme-radius: 0px;
   --theme-radius-sm: 0px;
@@ -128,6 +253,195 @@
   width: 180px;
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * App header (components/AppHeader.jsx)
+ *
+ * Inside a window this one row is the title bar as well: the app's title, a
+ * slot in the middle where the window's control cluster floats, and the app's
+ * actions. It is as tall as the bar an app with no header gets.
+ *
+ * The slot is the cluster's own width plus a gutter each side: the grab handle,
+ * then 24px buttons 2px apart, in 2px of padding and a 1px border. A floating
+ * window has three besides the handle and a tiled one two. It is always held,
+ * so nothing moves when the cluster fades in.
+ * ---------------------------------------------------------------------------
+ */
+:root {
+  --wc-grab-w: 32px;
+  --wc-gutter: 6px;
+  --wc-room-floating: calc(var(--wc-grab-w) + 3 * 26px + 6px + 2 * var(--wc-gutter));
+  --wc-room-tiled: calc(var(--wc-grab-w) + 2 * 26px + 6px + 2 * var(--wc-gutter));
+}
+@media (pointer: coarse) {
+  :root {
+    --wc-grab-w: 40px;
+    --wc-gutter: 4px;
+  }
+}
+
+.app-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  height: 40px;
+  /* Centres the row on the cluster, which sits 6px down and is 30px tall. */
+  padding: 3px 0 0;
+  font-size: 13px;
+  user-select: none;
+}
+.app-header[data-window-bar] {
+  grid-template-columns: minmax(0, 1fr) var(--wc-room) minmax(0, 1fr);
+  column-gap: 0;
+  cursor: default;
+}
+.app-header[data-window-bar='floating'] {
+  --wc-room: var(--wc-room-floating);
+}
+.app-header[data-window-bar='tiled'] {
+  --wc-room: var(--wc-room-tiled);
+}
+.app-header-title {
+  min-width: 0;
+  overflow: hidden;
+  container: app-title / inline-size;
+}
+/* Outside a window the column is sized by its content, so it has a floor. */
+.app-header:not([data-window-bar]) {
+  grid-template-columns: minmax(96px, 1fr) auto;
+}
+.app-header-text {
+  padding-left: 12px;
+  line-height: 16px;
+}
+/* No wider than their words: each has a tooltip of its own text, which must not
+   reach across to the window controls. */
+.app-header-text > * {
+  width: fit-content;
+  max-width: 100%;
+}
+/* The window's app icon sits at the left of a floating window's bar. */
+.app-header[data-window-bar='floating'] .app-header-text {
+  padding-left: 40px;
+}
+.app-header-subtitle {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--theme-text-muted);
+}
+/* A sliver of a title says nothing: leave it to screen readers. */
+@container app-title (max-width: 56px) {
+  .app-header-text {
+    opacity: 0;
+  }
+}
+@container app-title (max-width: 84px) {
+  .app-header[data-window-bar='floating'] .app-header-text {
+    opacity: 0;
+  }
+}
+
+/* The title of a floating window whose app has no header. */
+.wc-bar-title {
+  position: absolute;
+  top: 3px;
+  bottom: 0;
+  left: 40px;
+  right: calc(50% + var(--wc-room-floating) / 2);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  container: bar-title / inline-size;
+}
+@container bar-title (max-width: 44px) {
+  .wc-bar-title > span {
+    opacity: 0;
+  }
+}
+
+.app-header-actions {
+  position: relative;
+  min-width: 0;
+  padding-right: 4px;
+}
+.app-header-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  /* Room for focus rings, which the clipping would otherwise cut. */
+  padding: 3px 2px;
+  overflow: hidden;
+}
+.app-header-strip > [data-header-item],
+.app-header-menu > [data-header-item] {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+.app-header-strip > [data-overflowed] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+}
+.app-header-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 4px;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: min(248px, calc(100cqw - 8px));
+  padding: 8px;
+  overflow: auto;
+  cursor: auto;
+  background-color: var(--theme-surface-elevated);
+  border: 1px solid var(--theme-chrome-border);
+  border-radius: var(--theme-radius-sm);
+  box-shadow: var(--theme-shadow);
+}
+.app-header-menu > [data-header-item] {
+  flex-shrink: 1;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+.app-header-menu [data-segmented] {
+  flex-wrap: wrap;
+}
+
+/* One height for everything in the row, close to the cluster's own. */
+.app-header [data-btn] {
+  min-width: 28px;
+  height: 28px;
+  justify-content: center;
+  white-space: nowrap;
+}
+/* Fields have a set width here: a full-width one would take the whole row. */
+.app-header input:not([type='range']) {
+  width: 112px;
+  height: 28px;
+}
+.app-header .app-header-menu input:not([type='range']) {
+  width: 200px;
+  max-width: 100%;
+}
+.app-header [data-segmented] {
+  min-height: 28px;
+}
+
 @container (max-width: 560px) {
   [data-app-frame] .app-body {
     flex-direction: column;
@@ -172,8 +486,59 @@
  * is clipped by the overflow-hidden windows and panels these controls sit in.
  */
 :focus-visible {
-  outline: 2px solid var(--theme-accent);
+  outline: 2px solid var(--theme-focus-ring);
   outline-offset: -2px;
+}
+
+/* Window controls are small and tightly packed: a finer ring is enough. */
+.wc-btn:focus-visible {
+  outline-width: 1px;
+  outline-offset: -1px;
+}
+
+/* On a fill of the accent an accent ring disappears, so use the label colour. */
+.wc-pill[data-state='active']:focus-visible,
+.wc-toggle[aria-pressed='true']:focus-visible,
+.wc-toggle[data-variant]:focus-visible,
+.wc-btn[data-variant='accent']:focus-visible,
+[data-workspace][data-current='true']:focus-visible,
+[data-accent-fill]:focus-visible {
+  outline-color: var(--theme-accent-text);
+}
+
+/* Tiles are brand colours, where white is the one ring that always shows. */
+[data-tile] :focus-visible {
+  outline-color: #fff;
+}
+
+/* A window's controls wait for a hover; the keyboard needs them too. */
+[data-autohide]:has(:focus-visible) {
+  opacity: 1 !important;
+  translate: 0 0 !important;
+  pointer-events: auto !important;
+}
+
+/* Forced colours drop box shadows, which is how the chosen tile is marked. */
+@media (forced-colors: active) {
+  [data-tile][data-focused='true'] {
+    outline: 2px solid Highlight;
+  }
+}
+
+/* The system setting reaches CSS animation whatever the theme asks for. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@keyframes wc-tooltip-in {
+  from { opacity: 0; }
 }
 
 /* A field's ring reads better just outside its own border. */
@@ -192,6 +557,19 @@ select:focus-visible {
 [data-launcher-grid]:focus,
 [data-launcher-grid]:focus-visible {
   outline: none;
+}
+
+/* While the whole board has the keyboard, the ring sits on the filter box:
+   that is where typing goes. */
+[data-launcher-grid]:focus-visible [data-filter-box] {
+  outline: 2px solid var(--theme-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Outside the circle and its label, not across them. */
+[data-round-button]:focus-visible {
+  border-radius: 999px;
+  outline-offset: 2px;
 }
 
 /* Scrollbars inside apps follow the theme rather than the platform default. */
@@ -218,6 +596,305 @@ select:focus-visible {
 
 [data-tile] {
   border-radius: var(--theme-radius-sm);
+}
+
+[data-window][data-focused='true'] {
+  box-shadow: 0 0 0 2px var(--theme-accent-soft), var(--theme-shadow);
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * Window and control primitives (components/WindowControls.jsx)
+ *
+ * One look for every piece of shell chrome. These sit in the components layer
+ * so a utility on a particular control (cursor-move, say) still wins.
+ * ---------------------------------------------------------------------------
+ */
+@layer components {
+  .wc-btn {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    border-radius: var(--theme-radius-sm);
+    color: var(--theme-text-muted);
+    transition:
+      background-color var(--motion-fast, 160ms),
+      color var(--motion-fast, 160ms);
+  }
+  .wc-btn[data-size='sm'] {
+    width: 24px;
+    height: 24px;
+  }
+  /* The one thing a window moves by, so there is more of it to take hold of. */
+  .wc-btn.wc-grab[data-size='sm'] {
+    width: var(--wc-grab-w);
+  }
+  @media (pointer: coarse) {
+    .wc-btn.wc-grab[data-size='sm'] {
+      height: 28px;
+    }
+  }
+  .wc-btn[data-size='md'] {
+    width: 28px;
+    height: 28px;
+  }
+  .wc-btn[data-size='lg'] {
+    width: 30px;
+    height: 28px;
+  }
+  .wc-btn:hover:not(:disabled) {
+    background-color: var(--theme-control-hover);
+    color: var(--theme-text);
+  }
+  .wc-btn:active:not(:disabled) {
+    background-color: var(--theme-control-active);
+  }
+  .wc-btn:disabled {
+    opacity: 0.35;
+  }
+  .wc-btn[aria-pressed='true'],
+  .wc-btn[aria-expanded='true'] {
+    background-color: var(--theme-accent-soft);
+    color: var(--theme-text);
+  }
+  .wc-btn[data-variant='danger']:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--theme-danger) 18%, transparent);
+    color: var(--theme-danger);
+  }
+  .wc-btn[data-variant='danger']:active:not(:disabled) {
+    background-color: color-mix(in srgb, var(--theme-danger) 28%, transparent);
+  }
+  .wc-btn[data-variant='accent'] {
+    background-color: var(--theme-accent);
+    color: var(--theme-accent-text);
+  }
+  .wc-btn[data-variant='accent']:hover:not(:disabled) {
+    background-color: var(--theme-accent-hover);
+    color: var(--theme-accent-text);
+  }
+
+  .wc-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background-color: var(--theme-surface-elevated);
+    border: 1px solid var(--theme-chrome-border);
+    border-radius: var(--theme-radius);
+  }
+
+  .wc-tooltip {
+    position: fixed;
+    z-index: 100000;
+    pointer-events: none;
+    max-width: calc(100vw - 16px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 3px 8px;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--theme-text);
+    background-color: var(--theme-surface-elevated);
+    border: 1px solid color-mix(in srgb, var(--theme-chrome-border), var(--theme-text) 12%);
+    border-radius: var(--theme-radius-sm);
+    animation: wc-tooltip-in var(--motion-fast, 160ms) ease-out;
+  }
+
+  .wc-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 6px 0 12px;
+    color: var(--theme-text);
+    background-color: var(--theme-surface-alt);
+    border-bottom: 1px solid var(--theme-chrome-border);
+  }
+
+  /* A labelled button or on/off tile: solid accent when selected. */
+  .wc-toggle {
+    border: 1px solid var(--theme-control-border);
+    border-radius: var(--theme-radius-sm);
+    background-color: var(--theme-control-bg);
+    color: var(--theme-text);
+    transition:
+      background-color var(--motion-fast, 160ms),
+      border-color var(--motion-fast, 160ms);
+  }
+  .wc-toggle:hover:not(:disabled) {
+    background-color: var(--theme-control-hover);
+  }
+  .wc-toggle[aria-pressed='true'],
+  .wc-toggle[data-variant='accent'] {
+    background-color: var(--theme-accent);
+    border-color: var(--theme-accent);
+    color: var(--theme-accent-text);
+  }
+  .wc-toggle[aria-pressed='true']:hover:not(:disabled),
+  .wc-toggle[data-variant='accent']:hover:not(:disabled) {
+    background-color: var(--theme-accent-hover);
+  }
+  .wc-toggle[data-variant='danger'] {
+    background-color: var(--theme-danger);
+    border-color: var(--theme-danger);
+    color: var(--theme-danger-text);
+  }
+
+  /* A theme card shows its selection with a ring, not a fill. */
+  .wc-card {
+    border: 1px solid var(--theme-control-border);
+    border-radius: var(--theme-radius-sm);
+    background-color: var(--theme-control-bg);
+    color: var(--theme-text);
+  }
+  .wc-card:hover {
+    background-color: var(--theme-control-hover);
+  }
+  .wc-card[aria-pressed='true'] {
+    border-color: var(--theme-accent);
+    box-shadow: 0 0 0 2px var(--theme-accent-soft);
+  }
+
+  /* Taskbar window entries. */
+  .wc-pill {
+    border: 1px solid var(--theme-control-border);
+    border-radius: var(--theme-radius-sm);
+    background-color: var(--theme-control-bg);
+    color: var(--theme-text);
+  }
+  .wc-pill:hover {
+    background-color: var(--theme-control-hover);
+  }
+  .wc-pill[data-state='active'] {
+    background-color: var(--theme-accent);
+    border-color: var(--theme-accent);
+    color: var(--theme-accent-text);
+    box-shadow: 0 0 0 2px var(--theme-accent-soft);
+  }
+  .wc-pill[data-state='active']:hover {
+    background-color: var(--theme-accent-hover);
+  }
+  .wc-pill[data-state='minimized'] {
+    background-color: transparent;
+    border-style: dashed;
+    color: var(--theme-text-muted);
+    font-style: italic;
+  }
+
+  /* The snap layouts and the wait before them (components/SnapComponents.jsx). */
+  .snap-popup {
+    position: absolute;
+    top: calc(100% + 4px);
+    z-index: 2000;
+    border: 1px solid var(--theme-chrome-border);
+    border-radius: var(--theme-radius-sm);
+    background-color: var(--theme-surface-elevated);
+    box-shadow: var(--theme-shadow);
+  }
+  .snap-popup[data-side='above'] {
+    top: auto;
+    bottom: calc(100% + 4px);
+  }
+  .snap-picker {
+    display: grid;
+    grid-template-columns: repeat(3, 54px);
+    grid-auto-rows: 40px;
+    gap: 2px;
+    padding: 5px;
+  }
+  .snap-wait {
+    display: grid;
+    place-items: center;
+    width: 66px;
+    height: 52px;
+  }
+  .snap-cell {
+    display: grid;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: var(--theme-radius-sm);
+  }
+  .snap-cell:is(:hover, :focus-visible) {
+    border-color: var(--theme-accent);
+    background-color: var(--theme-accent-soft);
+  }
+  .snap-cell[data-press-active] {
+    background-color: color-mix(in srgb, var(--theme-accent) 34%, transparent);
+  }
+  @media (pointer: coarse) {
+    .snap-picker {
+      grid-template-columns: repeat(3, 60px);
+      grid-auto-rows: 48px;
+    }
+  }
+
+  /* A screen in miniature: the taskbar along the top, a window's share below. */
+  .snap-screen {
+    display: grid;
+    grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    width: 41px;
+    height: 28px;
+    padding: 4px 1px 1px;
+    border: 1px solid color-mix(in srgb, var(--theme-text) 45%, transparent);
+    border-radius: min(var(--theme-radius-sm), 3px);
+    background: linear-gradient(color-mix(in srgb, var(--theme-text) 20%, transparent) 0 0) top / 100% 3px no-repeat;
+    transition: border-color var(--motion-fast, 160ms) linear;
+  }
+  .snap-region {
+    background-color: color-mix(in srgb, var(--theme-text) 55%, transparent);
+    transition: background-color var(--motion-fast, 160ms) linear;
+  }
+  .snap-cell:is(:hover, :focus-visible, [data-press-active]) .snap-screen {
+    border-color: var(--theme-accent);
+  }
+  .snap-cell:is(:hover, :focus-visible, [data-press-active]) .snap-region {
+    background-color: var(--theme-accent);
+  }
+  /* One lap of the screen lasts as long as the wait for the picker (Win.jsx). */
+  .snap-wait .snap-region {
+    grid-area: 1 / 1 / 2 / 2;
+    background-color: var(--theme-accent);
+    animation: snap-lap 800ms cubic-bezier(0.1, 0.9, 0.2, 1) infinite;
+  }
+
+  .theme-range {
+    accent-color: var(--theme-accent);
+  }
+}
+
+@keyframes snap-lap {
+  0%, 100% { translate: 0 0; }
+  25% { translate: calc(100% + 1px) 0; }
+  50% { translate: calc(100% + 1px) calc(100% + 1px); }
+  75% { translate: 0 calc(100% + 1px); }
+}
+:root[data-motion='reduced'] .snap-wait .snap-region {
+  animation: none;
+}
+/* Opening upwards, rising from below would start on top of the controls. */
+.snap-popup[data-side='above'] {
+  animation-name: popup-fade, none;
+}
+/* Forced colours would erase a fill that is all background. */
+@media (forced-colors: active) {
+  .snap-screen,
+  .snap-region {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+  }
+  .snap-region {
+    background-color: CanvasText;
+  }
+  .snap-cell:is(:hover, :focus-visible) .snap-screen,
+  .snap-cell:is(:hover, :focus-visible) .snap-region {
+    border-color: Highlight;
+  }
+  .snap-cell:is(:hover, :focus-visible) .snap-region {
+    background-color: Highlight;
+  }
 }
 
 /*

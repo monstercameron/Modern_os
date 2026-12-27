@@ -1,67 +1,138 @@
 import React, { useRef, useState, useCallback, useMemo, memo, useEffect } from "react";
-import { motion, useDragControls } from "framer-motion";
+import { motion, useDragControls, useMotionValue, animate } from "framer-motion";
 import { AppWindow, X, Maximize2, Minimize2, ChevronDown, LayoutGrid, Move } from "lucide-react";
 import { TB, SN } from "../utils/constants.js";
-import { SnapCell, SnapIcon } from "./SnapComponents.jsx";
+import { SnapPicker, SnapWait } from "./SnapComponents.jsx";
 import { useMotion } from "../hooks/useMotion.js";
 import { ContextMenu } from "./ContextMenu.jsx";
 import { AboutDialog } from "./AboutDialog.jsx";
+import { WindowControlButton, WindowControlGroup } from "./WindowControls.jsx";
 import { useWindowState } from "../hooks/useWindowState.js";
 import { useContextMenu } from "../hooks/useContextMenu.js";
 import { CONTEXT_TYPES, MENU_ACTIONS } from "../utils/contextMenuStateMachine.js";
 import eventBus, { TOPICS } from "../utils/eventBus.js";
-import { wrapTab, focusablesIn } from "../utils/focus.js";
-import { useKernel, select } from "../kernel/index.js";
+import { wrapTab } from "../utils/focus.js";
+import { focusWindowElement, rememberFocus, isTabbing } from "../utils/shellFocus.js";
+import { lockCursor } from "../utils/cursorLock.js";
+import { watchHold } from "../utils/pointerHold.js";
+import { useKernel, select, store, dispatch, actions } from "../kernel/index.js";
+import keymap, { SCOPES } from "../services/keymap.js";
+import { StackStrip } from "./StackStrip.jsx";
+import { WindowChrome } from "./windowChrome.js";
+import { useLiveResize } from "../features/wm/liveResize.js";
+import { useStackPlacement } from "../features/wm/stackMotion.js";
+import { useIsCarried, CARRY_Z } from "../features/wm/carry.js";
+import { DRAG_THRESHOLD, startTileDrag, usePreviewRect, useIsLifted, useIsRevealed, useTileDragging } from "../features/wm/tileDrag.js";
 
-// Resize handle component
+const RESIZE_CURSORS = {
+  n: 'ns-resize', s: 'ns-resize',
+  e: 'ew-resize', w: 'ew-resize',
+  ne: 'nesw-resize', sw: 'nesw-resize',
+  nw: 'nwse-resize', se: 'nwse-resize',
+};
+
+// Tiled and floating controls draw the same glyphs. The sizes differ so that
+// they look alike: Move and Maximize fill their boxes.
+const glyph = (Icon, size) => <Icon size={size} strokeWidth={1.5} absoluteStrokeWidth />;
+const ICONS = {
+  float: glyph(Move, 13),
+  tile: glyph(LayoutGrid, 13),
+  min: glyph(ChevronDown, 15),
+  max: glyph(Maximize2, 13),
+  restore: glyph(Minimize2, 13),
+  close: glyph(X, 15),
+};
+
+// Spring animation config for snappy feel (<100ms)
+const springConfig = { type: 'spring', stiffness: 400, damping: 30, mass: 0.8 };
+
+/*
+ * Each handle's place. Where the pointer is a finger, the title bar is left
+ * clear. A browser moves a tap onto a handle some 16px away, so there is
+ * nothing along the top edge, and the sides start that far below the 40px bar.
+ */
+const RESIZE_HANDLES = {
+  n: 'top-0 left-0 right-0 h-1 cursor-ns-resize pointer-coarse:hidden',
+  ne: 'top-0 right-0 w-3 h-3 cursor-nesw-resize pointer-coarse:hidden',
+  e: 'top-0 right-0 bottom-0 w-1 cursor-ew-resize pointer-coarse:top-14',
+  se: 'bottom-0 right-0 w-3 h-3 cursor-nwse-resize',
+  s: 'bottom-0 left-0 right-0 h-1 cursor-ns-resize',
+  sw: 'bottom-0 left-0 w-3 h-3 cursor-nesw-resize',
+  w: 'top-0 left-0 bottom-0 w-1 cursor-ew-resize pointer-coarse:top-14',
+  nw: 'top-0 left-0 w-3 h-3 cursor-nwse-resize pointer-coarse:hidden',
+};
+
+const isOn = (el, { clientX, clientY }) => {
+  const r = el.getBoundingClientRect();
+  return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+};
+
+// The handle stays where it is put: the window moves under it, so it must not
+// also be draggable itself.
 const ResizeHandle = memo(function ResizeHandle({ position, onResizeStart, disabled }) {
-  const controls = useDragControls();
-  
-  const positionStyles = {
-    n: 'top-0 left-0 right-0 h-1 cursor-ns-resize',
-    ne: 'top-0 right-0 w-3 h-3 cursor-nesw-resize',
-    e: 'top-0 right-0 bottom-0 w-1 cursor-ew-resize',
-    se: 'bottom-0 right-0 w-3 h-3 cursor-nwse-resize',
-    s: 'bottom-0 left-0 right-0 h-1 cursor-ns-resize',
-    sw: 'bottom-0 left-0 w-3 h-3 cursor-nesw-resize',
-    w: 'top-0 left-0 bottom-0 w-1 cursor-ew-resize',
-    nw: 'top-0 left-0 w-3 h-3 cursor-nwse-resize'
-  };
-
   if (disabled) return null;
 
   return (
-    <motion.div
-      className={`absolute ${positionStyles[position]} hover:bg-blue-500/20 z-10`}
-      drag
-      dragMomentum={false}
-      dragElastic={0}
-      dragControls={controls}
-      dragListener={false}
+    <div
+      // touch-none: a finger dragging it is resizing, not scrolling the page.
+      // The :active style is what lets a browser give a near finger to a grip
+      // on a touch screen, where the build leaves hover out altogether.
+      className={`absolute touch-none ${RESIZE_HANDLES[position]} hover:bg-[var(--theme-accent-soft)] active:bg-[var(--theme-accent-soft)] z-10`}
+      data-resize-handle={position}
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || e.isPrimary === false) return;
+        // A screen with a mouse and touch keeps the top handles, and the
+        // browser may move a tap on the title bar onto one.
+        if (e.pointerType === 'touch' && position.startsWith('n') && !isOn(e.currentTarget, e)) return;
         e.stopPropagation();
-        controls.start(e);
         onResizeStart(position, e);
       }}
     />
   );
 });
 
-export const Win = memo(function Win({ win, on, children, active, setActive, app }) {
+export const Win = memo(function Win({ win, on, children, active, setActive, app, stack = null }) {
+  // `stack` is the slot's BSP leaf when this window shares it with others.
+  // While a tile is dragged, windows are drawn where a drop would leave them.
+  const box = usePreviewRect(win.id) ?? win.b;
+  const lifted = useIsLifted(win.id);
+  const revealed = useIsRevealed(win.id);
+  // Held over a workspace it does not belong to yet.
+  const carried = useIsCarried(win.id);
+  const tileDragging = useTileDragging();
+  const buried = !!stack && stack.id !== win.id && !revealed;
+  const railed = !!stack && win.sn !== SN.FULL;
+  const liveResize = useLiveResize();
+  const dragStarted = useRef(false);
   const controls = useDragControls();
+  // How far a drag has carried the window from its own rectangle. Held here, not
+  // inside framer, so it can be put back to nothing by name when a drag ends.
+  const offsetX = useMotionValue(0);
+  const offsetY = useMotionValue(0);
+  // Ends the move in progress; null when there is none.
+  const endMove = useRef(null);
   const [dragCur, setDragCur] = useState(false); // cursor only while pressed
+  // The last press on the grab handle travelled, so its click is not a press.
+  const handleMoved = useRef(false);
+  const releaseMoveCursor = useRef(null);
+  // Ends the resize in progress; null when there is none.
+  const endResize = useRef(null);
   const [hv, setHv] = useState(false);
   const [showSnap, setShowSnap] = useState(false);
   const [showSpin, setShowSpin] = useState(false);
+  // While a popup hangs below the controls, their tooltips go above them.
+  const tipSide = showSnap || showSpin ? 'top' : 'bottom';
   const [showAbout, setShowAbout] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [resizeDir, setResizeDir] = useState(null);
   const hoverTimer = useRef(null);
-  const resizeStartPos = useRef(null);
-  const resizeStartBounds = useRef(null);
   
-  const [animatingFromTile, setAnimatingFromTile] = useState(!!win.tilePosition);
+  const loadingMotion = useMotion();
+  // The turn is a flourish: reduced motion opens the window where it belongs.
+  const flipEnabled = loadingMotion.allows('windowTransitions') && !loadingMotion.plain;
+  // Under the system's setting a window jumps to its place rather than travels.
+  const still = loadingMotion.systemReduced || loadingMotion.disabled;
+  const [animatingFromTile, setAnimatingFromTile] = useState(!!win.tilePosition && flipEnabled);
 
   /*
    * Loading face.
@@ -72,10 +143,11 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
    * half of the flip reads as "loading" rather than as mirrored text. It fades
    * out as the window lands.
    */
-  const [loading, setLoading] = useState(true);
-  const loadingMotion = useMotion();
-  const flipEnabled = loadingMotion.allows('windowTransitions');
+  // The face is mirrored to read right on a turned window, so no turn, no face.
+  const [loading, setLoading] = useState(flipEnabled);
   const AppIcon = app?.icon || win.icon;
+  // Set only while a stack or unstack is moving this window.
+  const stackPlacement = useStackPlacement(win.id, loadingMotion);
 
   // Both the wait and the turn scale with the theme's animation speed.
   const flipMs = Math.round(560 * loadingMotion.speed) || 0;
@@ -95,9 +167,11 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
     updateMetadata: updateWindowMenuMetadata,
   } = useContextMenu(CONTEXT_TYPES.WINDOW, { 
     windowId: win.id,
+    name: win.t,
     isMinimized: win.m,
     isMaximized: win.sn === SN.FULL,
     isFullscreen: false,
+    isFloating: !!win.floating,
   });
 
   // Handle window context menu actions
@@ -127,21 +201,34 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       case MENU_ACTIONS.SNAP_BOTTOM:
         on('snap', SN.BOTTOM);
         break;
+      case MENU_ACTIONS.CENTER:
+        on('center');
+        break;
       case MENU_ACTIONS.ABOUT:
         setShowAbout(true);
+        break;
+      // Both are resize mode: arrows size the window, Alt+arrows move it.
+      case MENU_ACTIONS.MOVE:
+      case MENU_ACTIONS.RESIZE:
+        setActive(win.id);
+        if (!store.getState().resizeMode) {
+          dispatch(actions.setResizeMode(true));
+          keymap.pushScope(SCOPES.RESIZE);
+        }
         break;
       default:
         break;
     }
-  }, [win, on]);
+  }, [win, on, setActive]);
   
   // Update window menu metadata when window state changes
   useEffect(() => {
     updateWindowMenuMetadata({
       isMinimized: win.m,
       isMaximized: win.sn === SN.FULL,
+      isFloating: !!win.floating,
     });
-  }, [win.m, win.sn, updateWindowMenuMetadata]);
+  }, [win.m, win.sn, win.floating, updateWindowMenuMetadata]);
   
   // Subscribe to window actions from taskbar preview via eventBus
   useEffect(() => {
@@ -206,60 +293,71 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
             : 'var(--theme-border)',
       };
 
-  // Spring animation config for snappy feel (<100ms)
-  const springConfig = { type: 'spring', stiffness: 400, damping: 30, mass: 0.8 };
-
   // Resize handlers
   const handleResizeStart = useCallback((direction, e) => {
     e.stopPropagation();
+    // No text selection behind the gesture, and the moves keep coming while
+    // the pointer is over a frame inside an app.
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    endResize.current?.();
     setResizing(true);
     setResizeDir(direction);
-    resizeStartPos.current = { x: e.clientX, y: e.clientY };
-    resizeStartBounds.current = { ...win.b };
-    
-    // Add global mouse move and up listeners
-    const handleMouseMove = (moveEvent) => {
-      const deltaX = moveEvent.clientX - resizeStartPos.current.x;
-      const deltaY = moveEvent.clientY - resizeStartPos.current.y;
+    const from = { x: e.clientX, y: e.clientY };
+    const start = { ...win.b };
+    const releaseCursor = lockCursor(RESIZE_CURSORS[direction]);
+    // A finger wobbles as it taps: it has to travel before it resizes.
+    let travelled = e.pointerType !== 'touch' && e.pointerType !== 'pen';
+
+    const move = (moveEvent) => {
+      const deltaX = moveEvent.clientX - from.x;
+      const deltaY = moveEvent.clientY - from.y;
+      travelled ||= Math.hypot(deltaX, deltaY) >= DRAG_THRESHOLD;
+      if (!travelled) return;
       
-      let newBounds = { ...resizeStartBounds.current };
+      let newBounds = { ...start };
       
       // Calculate new bounds based on resize direction
       if (direction.includes('n')) {
-        const newHeight = resizeStartBounds.current.h - deltaY;
+        const newHeight = start.h - deltaY;
         if (newHeight >= MIN_HEIGHT) {
-          newBounds.y = resizeStartBounds.current.y + deltaY;
+          newBounds.y = start.y + deltaY;
           newBounds.h = newHeight;
         }
       }
       if (direction.includes('s')) {
-        newBounds.h = Math.max(MIN_HEIGHT, resizeStartBounds.current.h + deltaY);
+        newBounds.h = Math.max(MIN_HEIGHT, start.h + deltaY);
       }
       if (direction.includes('w')) {
-        const newWidth = resizeStartBounds.current.w - deltaX;
+        const newWidth = start.w - deltaX;
         if (newWidth >= MIN_WIDTH) {
-          newBounds.x = resizeStartBounds.current.x + deltaX;
+          newBounds.x = start.x + deltaX;
           newBounds.w = newWidth;
         }
       }
       if (direction.includes('e')) {
-        newBounds.w = Math.max(MIN_WIDTH, resizeStartBounds.current.w + deltaX);
+        newBounds.w = Math.max(MIN_WIDTH, start.w + deltaX);
       }
       
       // Update window bounds via the action handler
       on('resize', newBounds);
     };
-    
-    const handleMouseUp = () => {
+
+    const finish = () => {
+      endResize.current = null;
+      releaseCursor();
       setResizing(false);
       setResizeDir(null);
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
     };
-    
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
+    const unwatch = watchHold(e.pointerId, { move, up: finish });
+    endResize.current = () => { unwatch(); finish(); };
   }, [win.b, on, MIN_WIDTH, MIN_HEIGHT]);
+
+  // A window closed or re-tiled mid-gesture must not leave the cursor stuck.
+  useEffect(() => () => {
+    endResize.current?.();
+    releaseMoveCursor.current?.();
+  }, []);
 
   const handleMaxHoverStart = useCallback(() => {
     clearTimeout(hoverTimer.current);
@@ -286,24 +384,94 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
     setShowSnap(true);
   }, []);
 
-  const handleDragStart = useCallback(() => on("dragStart"), [on]);
+  // The same picker from the keyboard: Down on the maximize button.
+  const snapOpener = useRef(null);
+  const openSnapByKey = useCallback((e) => {
+    if (e.key !== 'ArrowDown' || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearTimeout(hoverTimer.current);
+    snapOpener.current = e.currentTarget;
+    setShowSpin(false);
+    setShowSnap(true);
+    requestAnimationFrame(() => divRef.current
+      ?.querySelector('[data-snap-picker] button')?.focus());
+  }, []);
+  const closeSnapByKey = useCallback((e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    setShowSnap(false);
+    snapOpener.current?.focus();
+  }, []);
+
+  const handleDragStart = useCallback(() => {
+    dragStarted.current = true;
+    on("dragStart");
+  }, [on]);
   const handleDrag = useCallback((e, i) => on("drag", { x: i.point.x, y: i.point.y }), [on]);
   const handleDragEnd = useCallback((e, i) => { 
     setDragCur(false); 
     on("dragEnd", { x: i.point.x, y: i.point.y }); 
-  }, [on]);
+    // The kernel has the new position now, so the offset is spent. framer only
+    // re-animates a target that changed, and x and y read 0 both before and
+    // after a drag: left to that, a drag can stay on the window for good.
+    const transition = still ? { duration: 0 } : springConfig;
+    animate(offsetX, 0, transition);
+    animate(offsetY, 0, transition);
+  }, [on, still, offsetX, offsetY]);
   const handleClick = useCallback(() => setActive(win.id), [setActive, win.id]);
   
-  const handlePointerDown = useCallback((e) => {
-    if ((e.button ?? 0) !== 0) return;
-    // IMPORTANT: Don't start drag if clicking on a button
-    // This prevents dragCur from being set to true, which would disable
-    // window animations (including maximize/minimize). When dragCur is true,
-    // animateValue becomes undefined and Framer Motion stops animating.
-    if (e.target.closest('button')) return;
+  /*
+   * A floating window moves by the grab handle in its controls, and by nothing
+   * else. A press that stays within the threshold is left to click.
+   */
+  const startMove = useCallback((e) => {
+    handleMoved.current = false;
+    if ((e.button ?? 0) !== 0 || win.sn === SN.FULL) return;
+    // dragCur switches window animation off (see animateValue).
     setDragCur(true);
-    controls.start(e);
-  }, [controls]);
+    // A click that never becomes a drag gets no dragEnd, which used to leave
+    // this window's animations off until the next one that did.
+    dragStarted.current = false;
+    const { pointerId, clientX, clientY } = e;
+    const travel = (move) => {
+      if (handleMoved.current
+        || Math.hypot(move.clientX - clientX, move.clientY - clientY) < DRAG_THRESHOLD) return;
+      handleMoved.current = true;
+      releaseMoveCursor.current = lockCursor('grabbing');
+    };
+    // Escape puts the window back, on the workspace it was picked up from.
+    const escape = (key) => {
+      if (key.key !== 'Escape' || !handleMoved.current) return;
+      key.preventDefault();
+      key.stopImmediatePropagation();
+      on('dragCancel');
+      letGo();
+    };
+    const release = () => {
+      endMove.current = null;
+      unwatch();
+      window.removeEventListener('keydown', escape, true);
+      releaseMoveCursor.current?.();
+      releaseMoveCursor.current = null;
+      if (!dragStarted.current) setDragCur(false);
+    };
+    // For a release that never arrives: framer has to be told to stop as well,
+    // or it would carry the window on behind a pointer holding nothing.
+    const letGo = () => { release(); controls.stop(); };
+    const unwatch = watchHold(pointerId, { move: travel, up: release, lost: letGo });
+    window.addEventListener('keydown', escape, true);
+    endMove.current = letGo;
+    controls.start(e, { distanceThreshold: DRAG_THRESHOLD });
+  }, [controls, win.sn, on]);
+
+  // Tiled or maximized from the keyboard mid-drag: the layout has it now.
+  const draggable = win.floating && win.sn !== SN.FULL;
+  useEffect(() => {
+    if (draggable) return;
+    endMove.current?.();
+    endResize.current?.();
+  }, [draggable]);
   
   const handleDoubleClick = useCallback((e) => {
     e.stopPropagation();
@@ -312,13 +480,40 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
     on("dbl");
   }, [active, setActive, win.id, on]);
 
+  /*
+   * An app's header shares the title bar's row (components/AppHeader.jsx). It
+   * claims the bar when it mounts; the bar then keeps only the icon and the
+   * controls, over the header. An app with no header leaves the bar as it was.
+   */
+  const [headers, setHeaders] = useState(0);
+  const claimTitleBar = useCallback(() => {
+    setHeaders((n) => n + 1);
+    return () => setHeaders((n) => n - 1);
+  }, []);
+  const merged = headers > 0;
+  // What the header does on the bar's behalf, without re-rendering for it.
+  const barHandlers = useRef(null);
+  barHandlers.current = { dbl: handleDoubleClick, menu: handleWindowContextMenu };
+  const chrome = useMemo(() => ({
+    floating: !!win.floating,
+    claim: claimTitleBar,
+    onDoubleClick: (e) => barHandlers.current.dbl(e),
+    onContextMenu: (e) => barHandlers.current.menu(e),
+  }), [win.floating, claimTitleBar]);
+
   // Memoize style objects
   const baseStyle = useMemo(() => ({
-    zIndex: win.z,
+    zIndex: carried ? CARRY_Z : win.z,
     boxSizing: 'border-box',
     backgroundColor: 'var(--theme-surface)',
-    ...borderStyle
-  }), [win.z, borderStyle]);
+    ...borderStyle,
+    // Behind its stack mates: kept mounted, so the app keeps its state.
+    ...(buried ? { visibility: 'hidden' } : null),
+    // In the user's hand: the overlay stands in for it, the app stays mounted.
+    ...(lifted ? { opacity: 0, pointerEvents: 'none' } : null),
+    x: offsetX,
+    y: offsetY,
+  }), [win.z, carried, borderStyle, buried, lifted, offsetX, offsetY]);
 
   /*
    * The window turns over as it opens: it starts on the tile that launched it,
@@ -360,13 +555,13 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
   const animateStyle = useMemo(() => ({
     x: 0,
     y: 0,
-    left: win.b.x,
-    top: win.b.y,
-    width: win.b.w,
-    height: win.b.h,
+    left: box.x,
+    top: box.y,
+    width: box.w,
+    height: box.h,
     scale: 1,
     rotateY: 0,
-  }), [win.b.x, win.b.y, win.b.w, win.b.h, win.id, win.sn]);
+  }), [box.x, box.y, box.w, box.h, win.id, win.sn]);
 
   const divRef = useRef(null);
 
@@ -385,18 +580,21 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
   }, [active]);
 
   /*
-   * A newly focused window takes the keyboard with it, so the next Tab starts
-   * inside it rather than wherever focus happened to be left. If something in
-   * the window already has focus — the app autofocused its input, or the user
-   * clicked straight onto a control — that wins and nothing moves.
+   * A newly focused window takes the keyboard with it: back to the control it
+   * was last on, or else the window itself, so the next Tab starts inside. Not
+   * the first control: that is the float button, and a stray Space would use
+   * it. If something in the window already has focus — the app autofocused its
+   * input, or the user clicked straight onto a control — nothing moves.
    */
   useEffect(() => {
-    if (!active) return;
-    const root = divRef.current;
-    if (!root || root.contains(document.activeElement)) return;
-    const target = focusablesIn(root)[0] || root;
-    target.focus({ preventScroll: true });
+    if (active) focusWindowElement(divRef.current);
   }, [active]);
+
+  const onWindowFocus = useCallback((e) => {
+    rememberFocus(divRef.current, e.target);
+    // Tabbing into a window makes it the one the window chords act on.
+    if (!active && isTabbing()) setActive(win.id);
+  }, [active, setActive, win.id]);
 
   // CRITICAL: animateValue controls Framer Motion animation
   // When dragCur is true, animateValue is undefined which disables animation.
@@ -406,6 +604,10 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
   // DO NOT modify this logic without testing all window resize operations.
   const animateValue = dragCur ? undefined : animateStyle;
 
+  // A maximized window cannot be dragged, so its button does not offer to.
+  const movable = win.sn !== SN.FULL;
+  const handleCursor = movable ? 'cursor-move' : 'cursor-pointer';
+
   return (
     <motion.div
       ref={divRef}
@@ -414,76 +616,29 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       data-window
       data-window-id={win.id}
       tabIndex={-1}
+      role="region"
+      aria-label={win.t}
+      aria-roledescription="window"
       onKeyDown={onWindowKeyDown}
+      onFocus={onWindowFocus}
       data-focused={active ? 'true' : 'false'}
       data-floating={win.floating ? 'true' : 'false'}
+      data-buried={buried ? 'true' : undefined}
+      data-carried={carried ? 'true' : undefined}
       initial={initialPosition || animateStyle}
       animate={animateValue}
-      transition={dragCur ? undefined : (animatingFromTile ? { 
-        type: 'spring', 
-        stiffness: 350, 
-        damping: 28, 
-        mass: 0.9 
-      } : springConfig)}
-      onAnimationComplete={() => {
-        setAnimatingFromTile(false);
-        try {
-          const el = divRef.current;
-          if (el && el.getBoundingClientRect) {
-            const r = el.getBoundingClientRect();
-            const rectStr = `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}`;
-            const csEl = window.getComputedStyle ? window.getComputedStyle(el) : null;
-            const elTransform = csEl ? csEl.transform : null;
-            const inlineLeft = el.style.left || null;
-            const inlineTop = el.style.top || null;
-            const scrollX = typeof window.scrollX !== 'undefined' ? window.scrollX : (document.documentElement || {}).scrollLeft || 0;
-            const scrollY = typeof window.scrollY !== 'undefined' ? window.scrollY : (document.documentElement || {}).scrollTop || 0;
-            // If DOM rect doesn't match expected bounds, log ancestor transforms and rects
-            if (Math.round(r.left) !== win.b.x || Math.round(r.top) !== win.b.y) {
-              try {
-                let node = el.parentElement;
-                const ancestors = [];
-                while (node) {
-                  const nr = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
-                  const cs = window.getComputedStyle ? window.getComputedStyle(node) : null;
-                  ancestors.push({ tag: node.tagName, id: node.id || null, class: node.className || null, rect: nr ? `${Math.round(nr.left)},${Math.round(nr.top)},${Math.round(nr.width)},${Math.round(nr.height)}` : null, transform: cs ? cs.transform : null });
-                  node = node.parentElement;
-                }
-              } catch (err) {
-                console.error('Error logging ancestors', err);
-              }
-              // Attempt to correct residual transform-based positioning by clearing transform
-              // and setting inline left/top/width/height to the final bounds. Run in RAF
-              // to avoid fighting the layout engine.
-              try {
-                const applyCorrection = () => {
-                  try {
-                    // Forcefully clear any transform (use !important)
-                    el.style.setProperty('transform', 'none', 'important');
-                    // Set inline geometry (use !important to avoid being overridden)
-                    el.style.setProperty('left', `${win.b.x}px`, 'important');
-                    el.style.setProperty('top', `${win.b.y}px`, 'important');
-                    el.style.setProperty('width', `${win.b.w}px`, 'important');
-                    el.style.setProperty('height', `${win.b.h}px`, 'important');
-                  } catch (err2) {
-                    console.error('Error applying inline correction', err2);
-                  }
-                };
-
-                // Try immediately in RAF, then again after short delays to beat any later writes
-                requestAnimationFrame(() => applyCorrection());
-                setTimeout(() => applyCorrection(), 40);
-                setTimeout(() => applyCorrection(), 120);
-              } catch (err) {
-                console.error('Error scheduling inline correction', err);
-              }
-            }
-          }
-        } catch (err) {
-          console.error('Error reading rect', err);
-        }
-      }}
-      drag={win.floating && win.sn !== SN.FULL}
+      // While a divider is dragged the tiles track it; a spring would trail.
+      // A drag preview is a short tween: a spring lags behind the pointer.
+      transition={dragCur ? undefined : liveResize || still ? { duration: 0 } : stackPlacement ?? (tileDragging ? (
+        flipEnabled ? loadingMotion.tween('fast') : { duration: 0 }
+      ) : (animatingFromTile ? {
+        type: 'spring',
+        stiffness: 350,
+        damping: 28,
+        mass: 0.9
+      } : springConfig))}
+      onAnimationComplete={() => setAnimatingFromTile(false)}
+      drag={draggable}
       dragMomentum={false}
       dragElastic={0}
       dragListener={false}
@@ -492,10 +647,17 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
         setHv(true);
         // Focus follows the mouse, the way a tiling desktop behaves. Skipped
         // while a drag or resize is in flight so passing under another window
-        // does not steal focus mid-gesture.
-        if (focusFollowsMouse && !active && !resizing) setActive(win.id);
+        // does not steal focus mid-gesture. It never restacks the layers: that
+        // is features/wm/pointerLayers.js.
+        if (focusFollowsMouse && !active && !resizing) setActive(win.id, { keepLayers: true });
       }}
-      onMouseLeave={() => setHv(false)}
+      onMouseLeave={() => {
+        setHv(false);
+        // A picker opened by resting on maximize closes itself only once the
+        // pointer has been into it. Left open, it would hold the cluster up.
+        const picker = divRef.current?.querySelector('[data-snap-picker]');
+        if (!picker?.contains(document.activeElement)) setShowSnap(false);
+      }}
       onClick={handleClick}
       onDragStart={handleDragStart}
       onDrag={handleDrag}
@@ -517,71 +679,82 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       {win.floating && (
       <div
         data-titlebar
-        className="absolute top-0 left-0 right-0 z-10 flex items-center h-10"
+        // Merged, it lets presses through to the header underneath.
+        className={`absolute top-0 left-0 right-0 z-10 h-10 select-none cursor-default ${merged ? 'pointer-events-none' : 'border-b'}`}
+        style={{
+          borderColor: 'var(--theme-border)',
+          backgroundColor: merged ? undefined : 'var(--theme-surface-alt)',
+        }}
         onContextMenu={(e) => handleWindowContextMenu(e)}
+        onDoubleClick={handleDoubleClick}
       >
-        {/*
-          The centre grab handle.
-
-          It was an empty div: the only draggable part of a floating window was
-          the small coloured strip on the right, so grabbing a window by the
-          obvious place — the wide bar across the top — did nothing at all.
-          It carries the same handlers as the strip now, and the cursor says so.
-        */}
+        {/* App icon, on the app's own colour. A press on it falls through to
+            the title bar. */}
         <div
-          data-drag-handle
-          onPointerDownCapture={handlePointerDown}
-          onDoubleClick={handleDoubleClick}
-          className={`select-none flex-1 h-10 ${dragCur ? 'cursor-grabbing' : 'cursor-grab'}`}
-        ></div>
-        
-        {/* Window controls on right - includes icon and buttons */}
-        <div 
-          className={`flex items-center relative ${win.ax} text-white h-10 ${dragCur ? 'cursor-grabbing' : 'cursor-grab'}`}
-          onPointerDownCapture={handlePointerDown}
-          onDoubleClick={handleDoubleClick}
+          data-window-icon
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-2 top-[9px] flex items-center justify-center w-6 h-6 text-white ${win.ax}`}
+          style={{ borderRadius: 'var(--theme-radius-sm)' }}
         >
-          {/* App icon/logo */}
-          <div className="flex items-center justify-center w-10 h-10">
-            {app && app.icon ? (
-              typeof app.icon === 'string' ? (
-                <span className="text-lg">{app.icon}</span>
-              ) : (
-                <app.icon size={16} />
-              )
+          {app && app.icon ? (
+            typeof app.icon === 'string' ? (
+              <span className="text-sm">{app.icon}</span>
             ) : (
-              <span className="text-lg">□</span>
-            )}
-          </div>
-          {showSpin && (
-            <div className="absolute top-full right-0 mt-1 bg-slate-900 text-white border border-white/20 p-3 z-[2100] grid place-items-center w-40 h-20">
-              <div className="animate-spin h-6 w-6 border-2 border-white/30 border-t-white"></div>
-            </div>
+              <app.icon size={14} />
+            )
+          ) : (
+            <span className="text-sm">□</span>
           )}
+        </div>
+
+        {/* With no app header to name it, the bar names the window itself. */}
+        {!merged && (
+          <div data-window-title className="wc-bar-title">
+            <span className="truncate">{win.t}</span>
+          </div>
+        )}
+
+        {/* The same cluster a tiled window shows, in the same place, hidden by
+            the same rule. A drag or an open picker also holds it, since the
+            pointer can stray from the window during either. */}
+        <WindowControlGroup placement="top-center" shown={hv || dragCur || showSnap || showSpin}>
+          {showSpin && !showSnap && <SnapWait />}
           {/*
             Tiled windows carry a single control — the toggle out to floating.
             Everything else about a tiled window is the layout's business, and
             close/minimize stay reachable from the taskbar and the keymap.
             Floating windows get the full set, plus the toggle back into tiling.
           */}
-          <button
+          {/* Also the grab handle: drag it to move the window. */}
+          <WindowControlButton
+            label={win.floating ? "Return to tiling" : "Float this window"}
+            title={movable ? "Return to tiling, or drag to move it" : undefined}
+            size="sm"
+            tooltipSide={tipSide}
+            className={`wc-grab touch-none ${handleCursor}`}
             onClick={(e) => {
               e.stopPropagation();
+              // The button is still under the pointer when a drag lets go.
+              // A click from the keyboard has no detail, and always counts.
+              if (handleMoved.current && e.detail !== 0) return;
               setActive(win.id);
               on("toggleFloat");
             }}
-            onPointerDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => { e.stopPropagation(); startMove(e); }}
             onDoubleClick={(e) => e.stopPropagation()}
-            className="px-2 py-1 hover:bg-white/10 h-10 cursor-pointer"
             data-window-action="toggle-float"
-            title={win.floating ? "Return to tiling" : "Float this window"}
+            data-drag-handle={movable ? '' : undefined}
           >
-            {win.floating ? <LayoutGrid size={16}/> : <Move size={16}/>}
-          </button>
+            {win.floating ? ICONS.tile : ICONS.float}
+          </WindowControlButton>
 
           {win.floating && (
             <>
-              <button
+              <WindowControlButton
+                label="Minimize"
+                tooltipSide={tipSide}
+                size="sm"
+                className="cursor-pointer"
                 onClick={(e) => {
                   e.stopPropagation();
                   setActive(win.id);
@@ -589,14 +762,19 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="px-2 py-1 hover:bg-white/10 h-10 cursor-pointer"
-                title="Minimize"
               >
-                <ChevronDown size={16}/>
-              </button>
-              <button
+                {ICONS.min}
+              </WindowControlButton>
+              <WindowControlButton
+                label={windowState.isMaximized ? "Restore / Snap" : "Maximize / Snap"}
+                // None while the wait or the picker is up: it would only repeat them.
+                title={showSnap || showSpin ? '' : undefined}
+                tooltipSide="top"
+                size="sm"
+                className="cursor-pointer"
                 onMouseEnter={handleMaxHoverStart}
                 onMouseLeave={handleMaxHoverEnd}
+                onKeyDown={openSnapByKey}
                 onClick={(e) => {
                   e.stopPropagation();
                   setActive(win.id);
@@ -606,12 +784,15 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
                 // from interfering with maximize button functionality
                 onPointerDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="px-2 py-1 hover:bg-white/10 h-10 cursor-pointer"
-                title={windowState.isMaximized ? "Restore / Snap" : "Maximize / Snap"}
               >
-                {windowState.isMaximized ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}
-              </button>
-              <button
+                {windowState.isMaximized ? ICONS.restore : ICONS.max}
+              </WindowControlButton>
+              <WindowControlButton
+                label="Close"
+                variant="danger"
+                tooltipSide={tipSide}
+                size="sm"
+                className="cursor-pointer"
                 onClick={(e) => {
                   e.stopPropagation();
                   setActive(win.id);
@@ -619,32 +800,22 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="px-2 py-1 hover:bg-white/10 h-10 cursor-pointer"
-                title="Close"
               >
-                <X size={16}/>
-              </button>
+                {ICONS.close}
+              </WindowControlButton>
             </>
           )}
 
           {showSnap && (
-            <div className="absolute top-full right-0 mt-1 bg-slate-900 text-white border border-white/20 p-3 grid grid-cols-6 gap-3 z-[2000] w-[360px]"
-                 onMouseEnter={handleSnapDialogMouseEnter}
-                 onMouseLeave={handleSnapDialogMouseLeave}>
-              <SnapCell ariaLabel="Full" onClick={() => on("snap", SN.FULL)} className="col-span-6"><SnapIcon type="full"/></SnapCell>
-              <SnapCell ariaLabel="Left" onClick={() => on("snap", SN.LEFT)} className="col-span-3"><SnapIcon type="left"/></SnapCell>
-              <SnapCell ariaLabel="Right" onClick={() => on("snap", SN.RIGHT)} className="col-span-3"><SnapIcon type="right"/></SnapCell>
-              <SnapCell ariaLabel="Top" onClick={() => on("snap", SN.TOP)} className="col-span-3"><SnapIcon type="top"/></SnapCell>
-              <SnapCell ariaLabel="Bottom" onClick={() => on("snap", SN.BOTTOM)} className="col-span-3"><SnapIcon type="bottom"/></SnapCell>
-              <div className="col-span-6 grid grid-cols-2 grid-rows-2 gap-2">
-                <SnapCell ariaLabel="Top Left" onClick={() => on("snapQuad", 0)}><SnapIcon type="tl"/></SnapCell>
-                <SnapCell ariaLabel="Top Right" onClick={() => on("snapQuad", 1)}><SnapIcon type="tr"/></SnapCell>
-                <SnapCell ariaLabel="Bottom Left" onClick={() => on("snapQuad", 2)}><SnapIcon type="bl"/></SnapCell>
-                <SnapCell ariaLabel="Bottom Right" onClick={() => on("snapQuad", 3)}><SnapIcon type="br"/></SnapCell>
-              </div>
-            </div>
+            <SnapPicker
+              onPick={on}
+              onKeyDown={closeSnapByKey}
+              onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setShowSnap(false); }}
+              onMouseEnter={handleSnapDialogMouseEnter}
+              onMouseLeave={handleSnapDialogMouseLeave}
+            />
           )}
-        </div>
+        </WindowControlGroup>
       </div>
       )}
 
@@ -652,43 +823,46 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
         Tiled window controls.
 
         No title bar, but not no controls either: a small strip fades in at the
-        top-right on hover with float, minimize and close. It costs no layout
+        top centre on hover with float, minimize and close. It costs no layout
         space and stays out of the way, so the app still owns the whole
         rectangle while the actions remain discoverable by mouse — the keyboard
         equivalents are $mod+V, $mod+Down and $mod+X.
       */}
       {!win.floating && (
-        <div
-          className="absolute top-1 right-1 z-20 flex items-center gap-0.5 transition-opacity"
-          style={{
-            opacity: hv ? 1 : 0,
-            pointerEvents: hv ? 'auto' : 'none',
-            backgroundColor: 'var(--theme-surface-alt)',
-            border: '1px solid var(--theme-border)',
-            borderRadius: 'var(--theme-radius-sm)',
-            transitionDuration: 'var(--motion-fast)',
-          }}
+        <WindowControlGroup
+          placement="top-center"
+          className="z-20"
+          shown={hv}
           data-tiled-controls
         >
           {[
-            { key: 'float', label: 'Float this window', icon: <Move size={12} />, run: () => on('toggleFloat') },
-            { key: 'min', label: 'Minimize', icon: <ChevronDown size={12} />, run: () => on('min') },
-            { key: 'close', label: 'Close', icon: <X size={12} />, run: () => on('close') },
+            {
+              key: 'float',
+              label: movable ? 'Float this window, or drag to move it' : 'Float this window',
+              icon: ICONS.float,
+              run: () => on('toggleFloat'),
+            },
+            { key: 'min', label: 'Minimize', icon: ICONS.min, run: () => on('min') },
+            { key: 'close', label: 'Close', icon: ICONS.close, run: () => on('close') },
           ].map((b) => (
-            <button
+            <WindowControlButton
               key={b.key}
-              title={b.label}
-              aria-label={b.label}
+              label={b.label}
+              size="sm"
+              variant={b.key === 'close' ? 'danger' : 'default'}
               data-tiled-action={b.key}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => { e.stopPropagation(); setActive(win.id); b.run(); }}
-              className="px-1.5 py-1 hover:bg-white/10"
-              style={{ color: 'var(--theme-text-muted)' }}
+              data-drag-handle={b.key === 'float' && movable ? '' : undefined}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (b.key === 'float') startTileDrag(win.id, e);
+              }}
+              onClick={(e) => { e.stopPropagation(); setActive(win.id, { keepLayers: true }); b.run(); }}
+              className={b.key === 'float' ? `wc-grab touch-none ${handleCursor}` : 'cursor-pointer'}
             >
               {b.icon}
-            </button>
+            </WindowControlButton>
           ))}
-        </div>
+        </WindowControlGroup>
       )}
 
       {/*
@@ -697,8 +871,13 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
         A floating window reserves the top 40px for its title bar; a tiled one
         has no bar, so the app starts at the very top of the rectangle.
       */}
-      <div className="w-full h-full overflow-hidden relative">
-        <div className="w-full h-full overflow-auto">{children}</div>
+      {/* Clipped, not hidden: an app focusing a field while its content slides in
+          must not be able to scroll this box and leave it offset. */}
+      <div className={`w-full h-full overflow-clip relative ${win.floating && !merged ? 'pt-10' : ''}`}>
+        {/* Isolated, so nothing in an app can stack over the window's controls. */}
+        <div className="w-full h-full overflow-auto isolate" data-window-body>
+          <WindowChrome.Provider value={chrome}>{children}</WindowChrome.Provider>
+        </div>
 
         {/* The loading face: the app's icon, shown on the tile-coloured window
             while it is face down. It is removed as the window turns over. */}
@@ -740,6 +919,8 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
           <ResizeHandle position="nw" onResizeStart={handleResizeStart} disabled={!win.floating || win.sn === SN.FULL} />
         </>
       )}
+
+      {railed && !buried && <StackStrip stack={stack} />}
 
       {/* Window Context Menu */}
       <ContextMenu

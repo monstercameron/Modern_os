@@ -8,6 +8,10 @@
  * Chords are written as "$mod+1". "$mod" is the window-manager modifier,
  * configurable because a browser tab cannot use Super: Windows intercepts
  * Meta+digit before the page sees it. The default is Ctrl+Shift.
+ *
+ * "$alt" is the secondary modifier: Alt, unless $mod already contains Alt, in
+ * which case it is Shift. Writing "alt" there would collapse "$mod+alt+N" onto
+ * "$mod+N" and the newer binding would silently shadow the older.
  */
 
 export const MOD_CHOICES = {
@@ -91,6 +95,10 @@ export function parseChord(chord, mod = 'alt') {
       for (const m of mod.split('+')) applyModifier(descriptor, m);
       continue;
     }
+    if (part === '$alt') {
+      applyModifier(descriptor, mod.split('+').includes('alt') ? 'shift' : 'alt');
+      continue;
+    }
     if (['ctrl', 'control', 'alt', 'shift', 'meta', 'super', 'cmd'].includes(part)) {
       applyModifier(descriptor, part);
       continue;
@@ -138,6 +146,9 @@ const CODE_KEYS = {
   Backquote: '`',
   Minus: '-',
   Equal: '=',
+  NumpadAdd: '=',
+  NumpadSubtract: '-',
+  Numpad0: '0',
   Semicolon: ';',
   Quote: "'",
   BracketLeft: '[',
@@ -169,8 +180,11 @@ export function createKeymap({ mod = 'alt' } = {}) {
   /** @type {Map<string, Array<{chord: string, scope: string, handler: Function, description: string, owner: string}>>} */
   let bindings = new Map();
   let currentMod = mod;
-  const activeScopes = new Set([SCOPES.DESKTOP]);
+  // Counted: two dialogs can hold the modal scope, and closing one of them
+  // must not take Escape away from the other.
+  const activeScopes = new Map([[SCOPES.DESKTOP, 1]]);
   const tapListeners = new Set();
+  const modListeners = new Set();
 
   let attached = false;
   let modDownAlone = false;
@@ -223,12 +237,13 @@ export function createKeymap({ mod = 'alt' } = {}) {
   const rebuildKey = (chord) => descriptorId(parseChord(chord, currentMod));
 
   /**
-   * Register a binding.
+   * Register a binding. `repeat: false` ignores auto-repeat from a held key,
+   * for chords that destroy or toggle something.
    * @returns {Function} unregister
    */
-  function bind(chord, handler, { scope = SCOPES.DESKTOP, description = '', owner = '' } = {}) {
+  function bind(chord, handler, { scope = SCOPES.DESKTOP, description = '', owner = '', repeat = true } = {}) {
     const id = rebuildKey(chord);
-    const entry = { chord, scope, handler, description, owner };
+    const entry = { chord, scope, handler, description, owner, repeat };
     const list = bindings.get(id) || [];
 
     if (import.meta?.env?.DEV) {
@@ -249,9 +264,11 @@ export function createKeymap({ mod = 'alt' } = {}) {
 
     bindings.set(id, [entry, ...list]);
     return () => {
-      const remaining = (bindings.get(id) || []).filter((b) => b !== entry);
-      if (remaining.length) bindings.set(id, remaining);
-      else bindings.delete(id);
+      // Recomputed: setMod may have moved the entry since it was bound.
+      const at = rebuildKey(chord);
+      const remaining = (bindings.get(at) || []).filter((b) => b !== entry);
+      if (remaining.length) bindings.set(at, remaining);
+      else bindings.delete(at);
     };
   }
 
@@ -262,8 +279,15 @@ export function createKeymap({ mod = 'alt' } = {}) {
   }
 
   function pushScope(scope) {
-    activeScopes.add(scope);
-    return () => activeScopes.delete(scope);
+    activeScopes.set(scope, (activeScopes.get(scope) || 0) + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const left = (activeScopes.get(scope) || 0) - 1;
+      if (left > 0) activeScopes.set(scope, left);
+      else activeScopes.delete(scope);
+    };
   }
 
   function popScope(scope) {
@@ -359,9 +383,13 @@ export function createKeymap({ mod = 'alt' } = {}) {
     const scopeOwnsKeyboard =
       binding.scope === SCOPES.MODAL || binding.scope === SCOPES.RESIZE;
     const bareKey = !descriptor.ctrl && !descriptor.alt && !descriptor.meta;
-    if (typing && !scopeOwnsKeyboard && bareKey && descriptor.key !== 'escape') return;
+    // Function keys never type anything, so F6 can lead out of a field.
+    const leaves = descriptor.key === 'escape' || /^f([1-9]|1[0-2])$/.test(descriptor.key);
+    if (typing && !scopeOwnsKeyboard && bareKey && !leaves) return;
 
+    // Swallow the repeat too, or the browser would get the held chord instead.
     event.preventDefault();
+    if (event.repeat && !binding.repeat) return;
     binding.handler(event);
   }
 
@@ -403,10 +431,18 @@ export function createKeymap({ mod = 'alt' } = {}) {
     for (const list of bindings.values()) entries.push(...list);
     currentMod = nextMod;
     bindings = new Map();
+    // Append: lists are newest-first, and re-keying must not flip who wins.
     for (const e of entries) {
       const id = rebuildKey(e.chord);
-      bindings.set(id, [e, ...(bindings.get(id) || [])]);
+      bindings.set(id, [...(bindings.get(id) || []), e]);
     }
+    for (const listener of [...modListeners]) listener();
+  }
+
+  /** Notified after the modifier changes, so labels can follow it. */
+  function onModChange(listener) {
+    modListeners.add(listener);
+    return () => modListeners.delete(listener);
   }
 
   const getMod = () => currentMod;
@@ -422,7 +458,7 @@ export function createKeymap({ mod = 'alt' } = {}) {
 
   return {
     bind, bindAll, pushScope, popScope, attach,
-    setMod, getMod, onModTap, onModHold, list,
+    setMod, getMod, onModChange, onModTap, onModHold, list,
     SCOPES,
   };
 }

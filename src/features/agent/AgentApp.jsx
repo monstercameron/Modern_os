@@ -43,6 +43,8 @@ export function AgentApp() {
 
     setMessages((prev) => [...prev, { id: nextId(), from: 'you', text: value }]);
     setInput('');
+    // A suggestion or the send button is about to disappear or be disabled.
+    inputRef.current?.focus({ preventScroll: true });
     setBusy(true);
     try {
       const reply = await runDesktopAgent(value);
@@ -68,7 +70,7 @@ export function AgentApp() {
       title="Agent"
       subtitle={`${windows.length} windows · workspace ${workspace}`}
       toolbar={
-        <Button onClick={() => setMessages([])} disabled={messages.length === 0}>
+        <Button onClick={() => { setMessages([]); inputRef.current?.focus(); }} disabled={messages.length === 0}>
           <Trash2 size={12} /> Clear
         </Button>
       }
@@ -79,7 +81,7 @@ export function AgentApp() {
       }}
     >
       <div className="h-full flex flex-col">
-        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+        <div ref={scrollRef} role="log" aria-label="Agent transcript" tabIndex={0} className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
           {messages.length === 0 && (
             <div className="h-full grid place-items-center">
               <div className="text-center max-w-sm">
@@ -108,7 +110,7 @@ export function AgentApp() {
           {messages.map((m) => (
             <div key={m.id} className="flex gap-2">
               <span className="text-[10px] font-mono shrink-0 pt-0.5 w-11 text-right"
-                style={{ color: m.from === 'you' ? 'var(--theme-accent)' : 'var(--theme-text-muted)' }}>
+                style={{ color: m.from === 'you' ? 'var(--theme-accent-ink)' : 'var(--theme-text-muted)' }}>
                 {m.from}
               </span>
               <pre className="text-[12px] whitespace-pre-wrap break-words font-sans m-0 leading-relaxed flex-1"

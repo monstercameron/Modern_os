@@ -1,11 +1,13 @@
 import { useEffect } from 'react';
 import keymap, { SCOPES } from '../services/keymap.js';
-import { store, dispatch, actions } from '../kernel/index.js';
+import { store, dispatch, actions, select } from '../kernel/index.js';
 import { read, write } from '../services/persistence.js';
 import { APPS } from '../config/apps.js';
 import { SN } from '../utils/constants.js';
 import eventBus from '../utils/eventBus.js';
 import { APP_CONSOLE_OPEN } from '../features/agent/desktopAgent.js';
+import { hintStackDirection } from '../features/wm/stackMotion.js';
+import { cycleRegion, watchShellFocus } from '../utils/shellFocus.js';
 
 /**
  * The desktop's key bindings.
@@ -23,15 +25,30 @@ export function useDesktopKeymap() {
     if (savedMod) keymap.setMod(savedMod);
 
     const detach = keymap.attach(window);
+    const unwatch = watchShellFocus();
     const bindings = [];
 
     const focusedId = () => store.getState().activeId;
 
     /*
+     * Window chords do nothing under the start screen: the windows are hidden
+     * behind it, and closing or moving something you cannot see is a surprise.
+     * Workspace switching, unhide, the launcher and app chords are not wrapped.
+     */
+    const onWindows = (handler) => () => {
+      if (!store.getState().launcherOpen) handler();
+    };
+    const onFocused = (handler) => onWindows(() => {
+      const id = focusedId();
+      if (id) handler(id);
+    });
+
+    /*
      * $mod is Ctrl+Shift. Two consequences shape the bindings below:
      *
      *   1. "$mod+shift+N" would collapse into "$mod+N", so moving a window to
-     *      a workspace uses Alt as the third modifier instead.
+     *      a workspace uses "$alt" as the third modifier instead (Alt, or Shift
+     *      when $mod already contains Alt).
      *   2. Ctrl+Shift is crowded with browser shortcuts. Everything here is
      *      checked against RESERVED_CHORDS in the keymap service, which warns
      *      in dev if a binding would never fire. Deliberately avoided:
@@ -47,20 +64,17 @@ export function useDesktopKeymap() {
         { description: `Switch to workspace ${n}`, owner: 'desktop' },
       ]);
       bindings.push([
-        `$mod+alt+${n}`,
-        () => {
-          const id = focusedId();
-          if (id) dispatch(actions.moveWindowToWorkspace(id, n));
-        },
-        { description: `Move window to workspace ${n}`, owner: 'desktop' },
+        `$mod+$alt+${n}`,
+        onFocused((id) => dispatch(actions.moveWindowToWorkspace(id, n))),
+        { description: `Move window to workspace ${n}`, owner: 'desktop', repeat: false },
       ]);
     }
 
     // ---- windows ----
     bindings.push(
       // Ctrl+Shift+Q is the browser's on some platforms, so close uses X.
-      ['$mod+x', () => { const id = focusedId(); if (id) dispatch(actions.closeWindow(id)); },
-        { description: 'Close focused window', owner: 'desktop' }],
+      ['$mod+x', onFocused((id) => dispatch(actions.closeWindow(id))),
+        { description: 'Close focused window', owner: 'desktop', repeat: false }],
       /*
        * Hide and unhide are a lettered pair.
        *
@@ -70,14 +84,68 @@ export function useDesktopKeymap() {
        * visible trace. The arrows are a consistent set again and hiding has a
        * mnemonic of its own, next to the key that brings it back.
        */
-      ['$mod+h', () => { const id = focusedId(); if (id) dispatch(actions.minimizeWindow(id)); },
-        { description: 'Hide focused window', owner: 'desktop' }],
+      ['$mod+h', onFocused((id) => dispatch(actions.minimizeWindow(id))),
+        { description: 'Hide focused window', owner: 'desktop', repeat: false }],
       ['$mod+u', () => dispatch(actions.restoreLastWindow()),
-        { description: 'Unhide the last hidden window', owner: 'desktop' }],
-      ['$mod+f', () => { const id = focusedId(); if (id) dispatch(actions.toggleMaximizeWindow(id)); },
-        { description: 'Toggle maximize', owner: 'desktop' }],
-      ['$mod+v', () => { const id = focusedId(); if (id) dispatch(actions.toggleFloating(id)); },
-        { description: 'Toggle tiling / floating', owner: 'desktop' }],
+        { description: 'Unhide the last hidden window', owner: 'desktop', repeat: false }],
+      // The picker itself belongs to the UI, which subscribes to this topic.
+      ['$mod+$alt+u', () => eventBus.publish('wm.hiddenPicker.toggle'),
+        { description: 'Pick a hidden window to unhide', owner: 'desktop', repeat: false }],
+      ['$mod+f', onFocused((id) => dispatch(actions.toggleMaximizeWindow(id))),
+        { description: 'Toggle maximize', owner: 'desktop', repeat: false }],
+      ['$mod+v', onFocused((id) => dispatch(actions.toggleFloating(id))),
+        { description: 'Toggle tiling / floating', owner: 'desktop', repeat: false }],
+      // For a window hung too far off the screen to take hold of.
+      ['$mod+$alt+c', onFocused((id) => dispatch(actions.centerWindow(id))),
+        { description: 'Center the floating window on screen', owner: 'desktop', repeat: false }],
+      // Floating windows drop behind the tiles once the pointer leaves one for a
+      // tile (features/wm/pointerLayers.js); this is how they all come back.
+      ['$mod+$alt+v', onWindows(() => dispatch(actions.raiseFloating())),
+        { description: 'Bring floating windows to the front', owner: 'desktop', repeat: false }],
+    );
+
+    // ---- layout ----
+    const NEXT_PREFERENCE = { auto: 'v', v: 'h', h: null };
+    bindings.push(
+      ['$mod+y', onFocused((id) => dispatch(actions.toggleSplit(id))),
+        { description: 'Toggle split direction of the focused window', owner: 'desktop', repeat: false }],
+      ['$mod+$alt+y', onWindows(() => dispatch(actions.rotateLayout())),
+        { description: 'Rotate the tiling layout', owner: 'desktop', repeat: false }],
+      ['$mod+z', onWindows(() => dispatch(actions.equalizeLayout())),
+        { description: 'Equalize tiling split sizes', owner: 'desktop', repeat: false }],
+      ['$mod+backslash', onWindows(() => {
+        const current = store.getState().splitPreference || 'auto';
+        dispatch(actions.setSplitPreference(NEXT_PREFERENCE[current]));
+      }), { description: 'Next window split: auto, beside or below', owner: 'desktop', repeat: false }],
+    );
+
+    /*
+     * Stacks are otherwise made by dragging one window onto another, and worked
+     * from a pill that waits for a pointer. These are the same from the keyboard.
+     */
+    const inStack = (id) => select.stacks(store.getState()).some((slot) => slot.stack.includes(id));
+    const nearestTile = (id) => {
+      const { windows, workspaces } = store.getState();
+      const me = windows.find((w) => w.id === id);
+      if (!me) return null;
+      const away = (w) => Math.hypot(
+        w.b.x + w.b.w / 2 - me.b.x - me.b.w / 2,
+        w.b.y + w.b.h / 2 - me.b.y - me.b.h / 2,
+      );
+      return windows
+        .filter((w) => w.id !== id && w.ws === workspaces.current && !w.m && !w.floating)
+        .sort((a, b) => away(a) - away(b))[0];
+    };
+    bindings.push(
+      ['$mod+$alt+s', onFocused((id) => {
+        if (inStack(id)) { dispatch(actions.unstackWindow(id)); return; }
+        const target = nearestTile(id);
+        if (target) dispatch(actions.stackWindows(id, target.id));
+      }), { description: 'Stack with the nearest window, or unstack', owner: 'desktop', repeat: false }],
+      ['$mod+$alt+period', onFocused((id) => dispatch(actions.cycleStack(id, 1))),
+        { description: 'Next window in the stack', owner: 'desktop' }],
+      ['$mod+$alt+comma', onFocused((id) => dispatch(actions.cycleStack(id, -1))),
+        { description: 'Previous window in the stack', owner: 'desktop' }],
     );
 
     /*
@@ -89,8 +157,8 @@ export function useDesktopKeymap() {
      * chosen geometrically, so it works the same for tiled and floating
      * windows.
      *
-     * Adding Alt moves the window instead of the focus, which is the meaning
-     * Alt already carries: $mod+Alt+N moves a window to workspace N. A tiled
+     * Adding $alt moves the window instead of the focus, which is the meaning
+     * it already carries: $mod+$alt+N moves a window to workspace N. A tiled
      * window trades places with its neighbour; a floating one snaps, since a
      * window outside the layout has no neighbour to trade with.
      */
@@ -99,19 +167,18 @@ export function useDesktopKeymap() {
     for (const [direction, snapType] of DIRECTIONS) {
       bindings.push([
         `$mod+${direction}`,
-        () => dispatch(actions.focusDirection(direction)),
+        onWindows(() => dispatch(actions.focusDirection(direction))),
         { description: `Focus the window ${direction}`, owner: 'desktop' },
       ]);
       bindings.push([
-        `$mod+alt+${direction}`,
-        () => {
-          const state = store.getState();
-          const win = state.windows.find((w) => w.id === state.activeId);
+        `$mod+$alt+${direction}`,
+        onFocused((id) => {
+          const win = store.getState().windows.find((w) => w.id === id);
           if (!win) return;
           if (win.floating) dispatch(actions.snapWindow(win.id, snapType));
           else dispatch(actions.moveWindowDirection(win.id, direction));
-        },
-        { description: `Move the window ${direction}`, owner: 'desktop' },
+        }),
+        { description: `Move the window ${direction}`, owner: 'desktop', repeat: false },
       ]);
     }
 
@@ -133,34 +200,66 @@ export function useDesktopKeymap() {
 
     // Not $mod+R: Ctrl+Shift+R is the browser's hard reload, and it was also
     // sitting under a stray settings-reset listener. S for size.
-    bindings.push(['$mod+s', () => setResizeMode(!store.getState().resizeMode),
-      { description: 'Resize mode: arrows size, Esc leaves', owner: 'desktop' }]);
+    bindings.push(['$mod+s', () => {
+      const { resizeMode, launcherOpen } = store.getState();
+      // Leaving is always allowed; entering needs a window you can see.
+      if (resizeMode || !launcherOpen) setResizeMode(!resizeMode);
+    }, { description: 'Resize mode: arrows size, Esc leaves', owner: 'desktop', repeat: false }]);
 
-    for (const [direction, snapType] of DIRECTIONS) {
-      const sizeIt = () => {
-        const state = store.getState();
-        const win = state.windows.find((w) => w.id === state.activeId);
+    for (const [direction] of DIRECTIONS) {
+      const sizeIt = onFocused((id) => {
+        const win = store.getState().windows.find((w) => w.id === id);
         if (!win) return;
-        if (win.floating) dispatch(actions.snapWindow(win.id, snapType));
+        if (win.floating) dispatch(actions.resizeFloating(win.id, direction));
         else dispatch(actions.resizeTile(win.id, direction));
-      };
+      });
       bindings.push([direction, sizeIt, { scope: SCOPES.RESIZE, description: `Size ${direction}`, owner: 'resize' }]);
       bindings.push([`$mod+${direction}`, sizeIt, { scope: SCOPES.RESIZE, description: `Size ${direction}`, owner: 'resize' }]);
+    }
+    // Snapping is all the arrows otherwise do to a floating window, so resize
+    // mode is also where one is moved a step at a time.
+    const NUDGE = 32;
+    for (const [direction] of DIRECTIONS) {
+      bindings.push([`$alt+${direction}`, onFocused((id) => {
+        const win = store.getState().windows.find((w) => w.id === id);
+        if (!win) return;
+        if (!win.floating) return void dispatch(actions.moveWindowDirection(win.id, direction));
+        const dx = direction === 'left' ? -NUDGE : direction === 'right' ? NUDGE : 0;
+        const dy = direction === 'up' ? -NUDGE : direction === 'down' ? NUDGE : 0;
+        // moveWindowTo aims the middle of the title bar at the point given.
+        dispatch(actions.moveWindowTo(win.id, win.b.x + win.b.w / 2 + dx, win.b.y + 20 + dy));
+      }), { scope: SCOPES.RESIZE, description: `Move ${direction}`, owner: 'resize' }]);
     }
     bindings.push(
       ['escape', () => setResizeMode(false), { scope: SCOPES.RESIZE, description: 'Leave resize mode', owner: 'resize' }],
       ['enter', () => setResizeMode(false), { scope: SCOPES.RESIZE, description: 'Leave resize mode', owner: 'resize' }],
     );
 
+    /*
+     * Tab stays inside a window, so something has to lead out of it. F6 is the
+     * usual key for stepping between the panes of an application.
+     */
+    bindings.push(
+      ['f6', () => cycleRegion(1),
+        { description: 'Go to the taskbar, then the desktop', owner: 'desktop', repeat: false }],
+      ['shift+f6', () => cycleRegion(-1),
+        { description: 'The same, backwards', owner: 'desktop', repeat: false }],
+      // Holding $mod shows the sheet, but only while held and with no way to
+      // scroll or read it. This opens it as a dialog.
+      ['$mod+slash', () => eventBus.publish('wm.shortcuts.toggle'),
+        { description: 'Show keyboard shortcuts', owner: 'desktop', repeat: false }],
+    );
+
     // ---- cycle focus (Ctrl+Shift+Tab belongs to the browser) ----
-    const cycle = (step) => () => {
+    const cycle = (step) => onWindows(() => {
       const state = store.getState();
       const onScreen = state.windows.filter((w) => w.ws === state.workspaces.current && !w.m);
       if (onScreen.length < 2) return;
       const index = onScreen.findIndex((w) => w.id === state.activeId);
       const next = onScreen[(index + step + onScreen.length) % onScreen.length];
+      hintStackDirection(step);
       dispatch(actions.focusWindow(next.id));
-    };
+    });
     bindings.push(
       ['$mod+period', cycle(1), { description: 'Focus next window', owner: 'desktop' }],
       ['$mod+comma', cycle(-1), { description: 'Focus previous window', owner: 'desktop' }],
@@ -170,12 +269,10 @@ export function useDesktopKeymap() {
     bindings.push(
       // The focused app's own console. `~` on its own does the same when the
       // caret is not in a field; this chord works even while typing.
-      ['$mod+`', () => {
-        const state = store.getState();
-        const win = state.windows.find((w) => w.id === state.activeId);
-        if (!win) return;
-        eventBus.publish(APP_CONSOLE_OPEN, { appId: win.appId });
-      }, { description: "Open the focused app's agent", owner: 'desktop' }],
+      ['$mod+`', onFocused((id) => {
+        const win = store.getState().windows.find((w) => w.id === id);
+        if (win) eventBus.publish(APP_CONSOLE_OPEN, { appId: win.appId });
+      }), { description: "Open the focused app's agent", owner: 'desktop', repeat: false }],
 
       /*
        * The desktop agent is an app, not an overlay, so it opens the same way
@@ -186,13 +283,13 @@ export function useDesktopKeymap() {
       ['$mod+g', () => {
         const agent = APPS.find((a) => a.id === 'agent');
         if (agent) dispatch(actions.openWindow(agent, {}));
-      }, { description: 'Open the desktop agent', owner: 'desktop' }],
+      }, { description: 'Open the desktop agent', owner: 'desktop', repeat: false }],
     );
 
     // ---- launcher ----
     bindings.push(
       ['$mod+space', () => dispatch(actions.toggleLauncher()),
-        { description: 'Toggle the start screen', owner: 'desktop' }],
+        { description: 'Toggle the start screen', owner: 'desktop', repeat: false }],
       ['escape', () => dispatch(actions.closeLauncher()),
         { scope: SCOPES.LAUNCHER, description: 'Close the start screen', owner: 'launcher' }],
     );
@@ -214,7 +311,7 @@ export function useDesktopKeymap() {
         const taskmgr = APPS.find((a) => a.id === 'taskmgr');
         if (taskmgr) dispatch(actions.openWindow(taskmgr, {}));
       },
-      { description: 'Open Task Manager', owner: 'desktop' },
+      { description: 'Open Task Manager', owner: 'desktop', repeat: false },
     ]);
 
     const unbind = keymap.bindAll(bindings);
@@ -229,7 +326,11 @@ export function useDesktopKeymap() {
      */
     const offTap = keymap.onModTap(() => dispatch(actions.toggleLauncher()));
 
-    return () => { unbind(); offTap(); detach(); };
+    return () => {
+      // The keymap outlives this hook; do not leave it latched in resize mode.
+      if (store.getState().resizeMode) setResizeMode(false);
+      unbind(); offTap(); unwatch(); detach();
+    };
   }, []);
 }
 

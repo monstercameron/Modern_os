@@ -29,9 +29,9 @@ export function TileInputs({ config, setConfig }) {
     
     // Check if placed widgets still fit
     if (config.placedWidgets && config.placedWidgets.length > 0) {
-      const widgetsThatFit = config.placedWidgets.filter(widget => {
+      const widgetsThatFit = config.placedWidgets.filter(({ x, y, widget }) => {
         const [widgetCols, widgetRows] = widget.size.split('x').map(Number);
-        return widgetCols <= newCols && widgetRows <= newRows && !(newCols === 1 && newRows === 1);
+        return x + widgetCols <= newCols && y + widgetRows <= newRows && !(newCols === 1 && newRows === 1);
       });
       
       if (widgetsThatFit.length !== config.placedWidgets.length) {
@@ -39,10 +39,7 @@ export function TileInputs({ config, setConfig }) {
         setConfig({ 
           ...config, 
           size: newSize,
-          placedWidgets: widgetsThatFit,
-          icon: 'Mail', // Reset to default
-          title: 'Sample App',
-          color: 'bg-blue-600'
+          placedWidgets: widgetsThatFit
         });
         return;
       }
@@ -84,7 +81,7 @@ export function TileInputs({ config, setConfig }) {
                     // Only the 1x1 cell carries a visible label, so without
                     // this the size grid is fifteen buttons all announced as
                     // "button" and unusable without sight.
-                    aria-label={`${cellCol} by ${cellRow} tile`}
+                    aria-label={`${cellCol}×${cellRow}, ${cellCol} by ${cellRow} tile`}
                     aria-pressed={selected}
                     className={`w-20 h-20 border-2 transition-all duration-200 ${
                       selected
@@ -131,6 +128,7 @@ export function TileInputs({ config, setConfig }) {
         <label className="block text-sm font-medium mb-2">Title</label>
         <input
           type="text"
+          aria-label="Title"
           value={config.title}
           onChange={(e) => setConfig({ ...config, title: e.target.value })}
           className="w-full px-3 py-2 bg-white/10 border border-white/20 rounded text-white placeholder-white/50"
@@ -168,6 +166,8 @@ export function TileInputs({ config, setConfig }) {
             <button
               key={iconName}
               onClick={() => setConfig({ ...config, icon: iconName })}
+              aria-label={iconName}
+              aria-pressed={config.icon === iconName}
               className={`p-2 rounded border transition-colors ${
                 config.icon === iconName
                   ? 'border-blue-500 bg-blue-500/20'
@@ -207,6 +207,7 @@ export function TileInputs({ config, setConfig }) {
             <span className="text-sm">Count:</span>
             <input
               type="number"
+              aria-label="Badge count"
               min="0"
               max="99"
               value={config.badgeCount}
@@ -223,13 +224,14 @@ export function TileInputs({ config, setConfig }) {
           <label className="block text-sm font-medium mb-2">Progress Value</label>
           <input
             type="range"
+            aria-label="Progress value"
             min="0"
             max="100"
-            value={config.progressValue || 65}
+            value={config.progressValue ?? 65}
             onChange={(e) => setConfig({ ...config, progressValue: parseInt(e.target.value) })}
             className="w-full"
           />
-          <div className="text-xs text-white/60 mt-1">{config.progressValue || 65}%</div>
+          <div className="text-xs text-white/60 mt-1">{config.progressValue ?? 65}%</div>
         </div>
       )}
 
@@ -237,7 +239,8 @@ export function TileInputs({ config, setConfig }) {
         <div>
           <label className="block text-sm font-medium mb-2">List Items</label>
           <textarea
-            value={config.listItems || '• Task 1\n• Task 2\n• Task 3'}
+            aria-label="List items"
+            value={config.listItems ?? '• Task 1\n• Task 2\n• Task 3'}
             onChange={(e) => setConfig({ ...config, listItems: e.target.value })}
             className="w-full px-3 py-2 bg-white/10 border border-white/20 rounded text-white placeholder-white/50 h-20"
             placeholder="Enter list items (one per line)"
@@ -250,8 +253,8 @@ export function TileInputs({ config, setConfig }) {
         <div>
           <label className="block text-sm font-medium mb-3">Placed Widgets ({config.placedWidgets.length})</label>
           <div className="space-y-2">
-            {config.placedWidgets.map((widget, index) => (
-              <div key={index} className="bg-white/5 rounded p-3 flex items-center justify-between">
+            {config.placedWidgets.map(({ id, widget }, index) => (
+              <div key={id} className="bg-white/5 rounded p-3 flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <span className="text-2xl">{widget.icon}</span>
                   <div>
@@ -313,8 +316,11 @@ export function TileInputs({ config, setConfig }) {
                         return (
                           <div key={cellIndex} className={`col-span-${control.span?.width || 1}`}>
                             <button
+                              aria-label={`Edit ${control.text}`}
                               onClick={() => {
-                                // Could add edit functionality here
+                                const field = document.getElementById(`tile-control-text-${control.id}`);
+                                field?.focus();
+                                field?.select();
                               }}
                               className={`w-full h-16 rounded border-2 transition-all ${control.color} border-white/50 hover:opacity-80 flex items-center justify-center text-sm`}
                             >
@@ -376,6 +382,7 @@ export function TileInputs({ config, setConfig }) {
                     <div>
                       <label className="block text-xs mb-1">Icon</label>
                       <select
+                        aria-label={`Icon for ${control.text}`}
                         value={control.icon}
                         onChange={(e) => {
                           const newControls = config.actionControls.map(c => 
@@ -395,6 +402,8 @@ export function TileInputs({ config, setConfig }) {
                       <label className="block text-xs mb-1">Text</label>
                       <input
                         type="text"
+                        id={`tile-control-text-${control.id}`}
+                        aria-label={`Text for ${control.text}`}
                         value={control.text}
                         onChange={(e) => {
                           const newControls = config.actionControls.map(c => 
@@ -409,6 +418,7 @@ export function TileInputs({ config, setConfig }) {
                     <div>
                       <label className="block text-xs mb-1">Color</label>
                       <select
+                        aria-label={`Color for ${control.text}`}
                         value={control.color}
                         onChange={(e) => {
                           const newControls = config.actionControls.map(c => 

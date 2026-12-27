@@ -14,6 +14,10 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
   const [pomodoroTime, setPomodoroTime] = useState({ minutes: 25, seconds: 0 });
   const [cpuUsage, setCpuUsage] = useState(67);
   const [networkSpeed, setNetworkSpeed] = useState({ download: 95, upload: 23, ping: 12 });
+  // The last action control pressed, and what you have done to each placed widget.
+  const [pressed, setPressed] = useState(null);
+  const [live, setLive] = useState({});
+  const poke = (id, patch) => setLive((all) => ({ ...all, [id]: { ...all[id], ...patch } }));
   
   // Update dynamic data
   useEffect(() => {
@@ -22,6 +26,10 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
       
       // Simulate step counter increment
       setStepCount(prev => prev + Math.floor(Math.random() * 3));
+      
+      // Count down any pomodoro you have started
+      setLive(all => Object.fromEntries(Object.entries(all).map(([id, w]) =>
+        [id, w.running ? { ...w, left: Math.max(0, w.left - 1) } : w])));
       
       // Simulate CPU usage variation
       setCpuUsage(prev => Math.max(10, Math.min(95, prev + (Math.random() - 0.5) * 10)));
@@ -59,8 +67,8 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
   };
 
   // Function to render different widget types (visual-only, no text)
-  const renderWidget = (widget, size = 'normal') => {
-    const isSmall = size === 'small';
+  const renderWidget = (widget, id) => {
+    const state = live[id] || {};
 
     switch (widget.type) {
       case 'clock':
@@ -133,28 +141,39 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
           </div>
         );
 
-      case 'media-player':
-        const { isPlaying } = widget.data || {};
+      case 'media-player': {
+        const playing = state.playing ?? Boolean(widget.data?.isPlaying);
         return (
-          <div className="flex items-center justify-center h-full w-full">
-            <div className="text-6xl">
-              {isPlaying ? '🎵' : '⏸️'}
-            </div>
-          </div>
+          <button
+            type="button"
+            aria-label={playing ? 'Pause media player' : 'Play media player'}
+            onClick={() => poke(id, { playing: !playing })}
+            className="flex items-center justify-center h-full w-full text-6xl"
+          >
+            {playing ? '🎵' : '⏸️'}
+          </button>
         );
+      }
 
-      case 'checklist':
-        const { items = [], completed = [] } = widget.data || {};
-        const completedCount = completed.filter(Boolean).length;
-        const totalCount = items.length;
+      case 'checklist': {
+        // Each press ticks the next item; after the last one the list starts over.
+        const totalCount = widget.data?.items?.length || 0;
+        const completedCount = state.done ?? (widget.data?.completed || []).filter(Boolean).length;
         return (
-          <div className="flex items-center justify-center h-full w-full">
-            <div className="text-4xl">
+          <button
+            type="button"
+            aria-label={`Checklist, ${completedCount} of ${totalCount} done`}
+            onClick={() => poke(id, { done: (completedCount + 1) % (totalCount + 1) })}
+            className="flex flex-col items-center justify-center h-full w-full"
+          >
+            <span className="text-4xl">
               {completedCount === totalCount && totalCount > 0 ? '✅' :
                completedCount > 0 ? '📝' : '⬜'}
-            </div>
-          </div>
+            </span>
+            <span className="text-xs">{completedCount}/{totalCount}</span>
+          </button>
         );
+      }
 
       case 'counter':
         return (
@@ -165,15 +184,20 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
           </div>
         );
 
-      case 'timer':
-        const { minutes = 0, seconds = 0 } = widget.data || {};
+      case 'timer': {
+        const left = state.left ?? (widget.data?.minutes ?? 25) * 60 + (widget.data?.seconds ?? 0);
+        const clock = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
         return (
-          <div className="flex items-center justify-center h-full w-full">
-            <div className="text-3xl font-mono font-bold">
-              {String(minutes).padStart(2, '0')}:{String(seconds).padStart(2, '0')}
-            </div>
-          </div>
+          <button
+            type="button"
+            aria-label={state.running ? `Pause timer at ${clock}` : `Start timer at ${clock}`}
+            onClick={() => poke(id, { running: !state.running, left })}
+            className="flex items-center justify-center h-full w-full text-3xl font-mono font-bold"
+          >
+            {clock}
+          </button>
         );
+      }
 
       case 'weather':
         const { temp = 72, condition = 'Sunny' } = widget.data || {};
@@ -294,6 +318,9 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
                     {placed.map(({ control }) => (
                       <button
                         key={control.id}
+                        aria-label={control.text}
+                        onClick={() => setPressed((p) => ({ text: control.text, times: p?.text === control.text ? p.times + 1 : 1 }))}
+                        style={{ gridColumn: `span ${control.span?.width || 1}` }}
                         className={`${control.color} hover:opacity-80 rounded px-1 py-1 text-xs font-medium transition-all flex items-center justify-center min-h-[20px] col-span-${control.span?.width || 1}`}
                       >
                         <span className="text-sm">
@@ -350,6 +377,25 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
             </div>
           )}
 
+          {/* What the 2×1 and 1×2 inputs fill, until a widget takes the space */}
+          {!config.placedWidgets?.length && cols === 2 && rows === 1 && (
+            <div
+              role="progressbar"
+              aria-label="Tile progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={config.progressValue ?? 65}
+              className="h-2 mb-1 rounded-full bg-white/20"
+            >
+              <div className="h-2 rounded-full bg-white" style={{ width: `${config.progressValue ?? 65}%` }} />
+            </div>
+          )}
+          {!config.placedWidgets?.length && cols === 1 && rows === 2 && (
+            <div data-preview-list className="text-xs whitespace-pre-line overflow-hidden mb-1">
+              {config.listItems ?? '• Task 1\n• Task 2\n• Task 3'}
+            </div>
+          )}
+
           {/* Grid-based widget layout */}
           <div className="flex-1">
             <div 
@@ -378,7 +424,7 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
                       gridRow: `${gridRowStart} / ${gridRowEnd}`,
                     }}
                   >
-                    {renderWidget(placedWidget.widget)}
+                    {renderWidget(placedWidget.widget, placedWidget.id)}
                   </div>
                 );
               })}
@@ -407,6 +453,9 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
                     {placed.map(({ control }) => (
                       <button
                         key={control.id}
+                        aria-label={control.text}
+                        onClick={() => setPressed((p) => ({ text: control.text, times: p?.text === control.text ? p.times + 1 : 1 }))}
+                        style={{ gridColumn: `span ${control.span?.width || 1}` }}
                         className={`${control.color} hover:opacity-80 rounded px-1 py-1 text-xs font-medium transition-all flex items-center justify-center min-h-[20px] col-span-${control.span?.width || 1}`}
                       >
                         <span className="text-sm">
@@ -625,6 +674,15 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
             );
           })()}
 
+          {config.showBadge && config.badgeCount > 0 && (
+            <span
+              data-preview-badge
+              className="absolute top-1 right-1 z-30 min-w-5 px-1 rounded-full bg-red-600 text-center text-xs font-bold pointer-events-none"
+            >
+              {config.badgeCount}
+            </span>
+          )}
+
           {/* Tile content */}
           <div className="relative z-10 h-full">
             {getTileContent()}
@@ -632,6 +690,9 @@ export function TilePreview({ config, onDrop, onDragOver, onDragEnter, onDragLea
         </motion.div>
       </div>
       <div className="text-center text-sm text-white/60 space-y-1">
+        <div role="status" className="min-h-5 text-white/90">
+          {pressed && `${pressed.text} pressed${pressed.times > 1 ? ` ×${pressed.times}` : ''} (example action)`}
+        </div>
         <div>{cols}×{rows} Grid Span</div>
         <div>Total: {Math.round(tileWidth)}×{Math.round(tileHeight)}px</div>
         <div>Content: {Math.round(contentWidth)}×{Math.round(contentHeight)}px (12px padding)</div>

@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { ArrowUpRight } from 'lucide-react';
 import { useMotion } from '../../hooks/useMotion.js';
 
 /**
@@ -256,5 +257,104 @@ export function TileProgress({ value }) {
         transition={any ? m.tween('slow') : { duration: 0 }}
       />
     </span>
+  );
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * Interaction glyphs
+ *
+ * Feedback for what the pointer is doing, as opposed to what changed in the
+ * data. `full` draws the vector animation, `reduced` only fades, and `none`
+ * shows a still mark for an instant.
+ * ---------------------------------------------------------------------------
+ */
+
+export const BURST_MS = 360;
+
+const TICKS = ['M24 3v8', 'M24 37v8', 'M3 24h8', 'M37 24h8'];
+
+/**
+ * One click mark at a point given as fractions of the parent, so it lands
+ * under the pointer however the parent is scaled or tilted.
+ *
+ * kind: 'launch' (ring and reticle), 'control' (spark), 'menu' (two rings).
+ */
+export function ClickBurst({ x, y, kind = 'launch', onDone }) {
+  const { level } = useMotion();
+  useEffect(() => {
+    const t = setTimeout(onDone, level === 'none' ? 80 : BURST_MS);
+    return () => clearTimeout(t);
+  }, [onDone, level]);
+
+  const full = level === 'full';
+  const size = kind === 'control' ? 30 : 48;
+  const grow = (from, to, delay = 0) => ({
+    initial: full ? { scale: from, opacity: 1 } : { opacity: level === 'none' ? 1 : 0.9 },
+    animate: full ? { scale: to, opacity: 0 } : { opacity: level === 'none' ? 1 : 0 },
+    transition: { duration: level === 'none' ? 0 : (BURST_MS / 1000) - delay, delay, ease: 'easeOut' },
+  });
+
+  return (
+    <span
+      data-tile-glyph={kind}
+      aria-hidden="true"
+      className="pointer-events-none absolute z-[4]"
+      style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: size, height: size, margin: -size / 2 }}
+    >
+      <svg viewBox="0 0 48 48" width={size} height={size} fill="none" stroke="#fff" strokeWidth="2" overflow="visible">
+        <motion.circle cx="24" cy="24" r="14" {...grow(0.3, 1.35)} />
+        {kind === 'menu' && <motion.circle cx="24" cy="24" r="8" {...grow(0.3, 1.5, 0.08)} />}
+        {kind !== 'menu' && (
+          <motion.g {...grow(0.6, kind === 'control' ? 1.5 : 1.25)}>
+            {TICKS.map((d) => <path key={d} d={d} transform={kind === 'control' ? 'rotate(45 24 24)' : undefined} />)}
+          </motion.g>
+        )}
+      </svg>
+    </span>
+  );
+}
+
+/** Live click marks: `spawn(x, y, kind)`, and the layer to render them. */
+export function useClickBursts() {
+  const [bursts, setBursts] = useState([]);
+  const next = useRef(0);
+  const spawn = useCallback((x, y, kind) => {
+    next.current += 1;
+    const id = next.current;
+    // A burst is feedback, not history: a few at most.
+    setBursts((list) => [...list.slice(-3), { id, x, y, kind }]);
+  }, []);
+  const remove = useCallback((id) => setBursts((list) => list.filter((b) => b.id !== id)), []);
+  const layer = bursts.map((b) => <BurstItem key={b.id} {...b} remove={remove} />);
+  return [layer, spawn];
+}
+
+function BurstItem({ id, remove, ...props }) {
+  const done = useCallback(() => remove(id), [id, remove]);
+  return <ClickBurst {...props} onDone={done} />;
+}
+
+/**
+ * "Clicking here opens the app": a chevron in the tile's corner while it is
+ * hovered, which steps aside when the pointer is on an inline control.
+ */
+export function LaunchHint({ visible }) {
+  const { level } = useMotion();
+  const full = level === 'full';
+  return (
+    <motion.span
+      data-launch-hint={visible ? 'shown' : 'hidden'}
+      aria-hidden="true"
+      className="pointer-events-none absolute bottom-0.5 right-0.5 z-[3]"
+      initial={false}
+      animate={{
+        opacity: visible ? 0.95 : 0,
+        ...(full ? { x: visible ? 0 : -6, y: visible ? 0 : 6, scale: visible ? 1 : 0.5 } : {}),
+      }}
+      transition={{ duration: level === 'none' ? 0 : 0.16 }}
+    >
+      <ArrowUpRight size={12} />
+    </motion.span>
   );
 }

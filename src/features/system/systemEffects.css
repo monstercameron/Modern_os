@@ -1,0 +1,3 @@
+[data-compact='true'] [data-app-frame] { font-size: 12px; }
+[data-compact='true'] [data-app-frame] > header { padding-top: 0.2rem; padding-bottom: 0.2rem; }
+[data-compact='true'] [data-app-frame] [data-row] { padding-top: 0.2rem; padding-bottom: 0.2rem; }

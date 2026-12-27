@@ -98,6 +98,17 @@ if (inDom) {
   }
 }
 
+/*
+ * What you change in a demo app lives outside React, so unmounting does not put
+ * it back: without this, music left playing by one test is still playing in the
+ * next.
+ */
+if (inDom) {
+  const { resetExampleData } = await import('../features/apps/exampleData.js');
+  await import('../features/apps/playback.js');
+  afterEach(() => resetExampleData());
+}
+
 /** Fail a test if the component logged a React error or warning. */
 const consoleErrors = [];
 if (inDom) {

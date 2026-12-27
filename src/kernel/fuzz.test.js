@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { reducer, initialState } from './reducer.js';
 import * as actions from './actions.js';
+import * as select from './selectors.js';
+import * as bsp from './layout/bsp.js';
 import { participatesInLayout } from './windowState.js';
 import { APPS } from '../config/apps.js';
 import { SN } from '../utils/constants.js';
+import { isWhollyOnScreen } from '../utils/geometry.js';
 
 /**
  * Whole-desktop fuzzing.
@@ -61,8 +64,11 @@ function invariants(state, where) {
 
   for (const ws of new Set(state.windows.map((w) => w.ws))) {
     const placed = state.windows.filter((w) => w.ws === ws && participatesInLayout(w));
+    const slotOf = (w) => bsp.find(state.layouts[ws] || null, w.id);
     for (let i = 0; i < placed.length; i += 1) {
       for (let j = i + 1; j < placed.length; j += 1) {
+        // Stack mates share a rectangle on purpose.
+        if (slotOf(placed[i]) === slotOf(placed[j])) continue;
         expect(
           overlaps(placed[i].b, placed[j].b),
           `${where}: ${placed[i].appId} overlaps ${placed[j].appId} on ws ${ws}`,
@@ -86,6 +92,54 @@ function invariants(state, where) {
     ).toBe(true);
   }
 
+  // Each tree holds exactly the tiled, unhidden windows of its workspace.
+  for (let ws = 1; ws <= state.workspaces.count; ws += 1) {
+    const expected = state.windows.filter((w) => w.ws === ws && !w.floating && !w.m).map((w) => w.id);
+    expect(bsp.ids(state.layouts[ws] || null).sort(), `${where}: tree of ws ${ws}`)
+      .toEqual(expected.sort());
+  }
+
+  stackInvariants(state, where);
+
+  // Back to front: dropped floaters, then tiles, then floating and fullscreen.
+  const depth = (w) => (w.sn === SN.FULL ? 2 : !w.floating ? 1 : w.behindTiles ? 0 : 2);
+  for (const low of state.windows) {
+    for (const high of state.windows.filter((w) => w.ws === low.ws && depth(w) > depth(low))) {
+      expect(low.z, `${where}: ${low.appId} above ${high.appId}`).toBeLessThan(high.z);
+    }
+  }
+
+  // Only a floating window on show, with tiles to be behind, is ever dropped,
+  // and the keyboard is never left on one.
+  for (const w of state.windows.filter((o) => o.behindTiles)) {
+    expect(w.floating && !w.m && w.sn !== SN.FULL, `${where}: ${w.appId} cannot be behind`).toBe(true);
+    expect(state.windows.some((t) => t.ws === w.ws && !t.floating && !t.m),
+      `${where}: ${w.appId} behind no tiles`).toBe(true);
+    expect(w.id, `${where}: ${w.appId} focused out of sight`).not.toBe(state.activeId);
+  }
+
+  // The focused window is never buried under a fullscreen one.
+  const focused = state.windows.find((w) => w.id === state.activeId);
+  if (focused) {
+    for (const w of state.windows) {
+      if (w.id !== focused.id && w.ws === focused.ws && !w.m && w.sn === SN.FULL) {
+        expect(focused.floating && focused.z > w.z || focused.sn === SN.FULL && focused.z > w.z,
+          `${where}: focus hidden under ${w.appId}`).toBe(true);
+      }
+    }
+  }
+
+  // The hide order lists exactly the hidden windows.
+  expect([...state.minimizedOrder].sort(), `${where}: minimize order`)
+    .toEqual(state.windows.filter((w) => w.m).map((w) => w.id).sort());
+
+  // Children stay with their parent.
+  for (const w of state.windows.filter((c) => c.parentId)) {
+    expect(state.windows.some((p) => p.id === w.parentId), `${where}: orphaned child`).toBe(true);
+  }
+
+  expect(select.tileSplits(state), `${where}: tileSplits identity`).toBe(select.tileSplits(state));
+
   // Every workspace with a tree has a tree it could have built.
   for (const [ws] of Object.entries(state.layouts)) {
     expect(Number(ws), `${where}: layout for a workspace that does not exist`)
@@ -93,11 +147,49 @@ function invariants(state, where) {
   }
 }
 
+/** A stack is one slot: two or more windows, one showing, one rectangle. */
+function stackInvariants(state, where) {
+  const byId = new Map(state.windows.map((w) => [w.id, w]));
+
+  for (const [ws, tree] of Object.entries(state.layouts)) {
+    for (const slot of bsp.leaves(tree)) {
+      if (!slot.stack) continue;
+      expect(slot.stack.length, `${where}: a stack of one`).toBeGreaterThanOrEqual(2);
+      expect(new Set(slot.stack).size, `${where}: twice in a stack`).toBe(slot.stack.length);
+      expect(slot.stack, `${where}: showing a stranger`).toContain(slot.id);
+
+      const mates = slot.stack.map((id) => byId.get(id));
+      const placed = mates.filter(participatesInLayout);
+      for (const w of placed) {
+        expect(w.b, `${where}: ${w.appId} left its slot on ws ${ws}`).toEqual(placed[0].b);
+      }
+      const full = mates.filter((w) => w.sn === SN.FULL);
+      if (full.length === 1) {
+        expect(slot.id, `${where}: fullscreen window behind its stack`).toBe(full[0].id);
+      }
+    }
+    if (state.activeId !== null) {
+      expect(bsp.buried(tree), `${where}: focus is buried in a stack`).not.toContain(state.activeId);
+    }
+  }
+
+  // Only a hidden window remembers a stack.
+  for (const w of state.windows.filter((c) => c.stackGroup)) {
+    expect(w.m && !w.floating, `${where}: ${w.appId} kept a stale stack`).toBe(true);
+    expect(w.stackGroup, `${where}: ${w.appId} forgot itself`).toContain(w.id);
+    expect(w.stackGroup.length, `${where}: a stack of one remembered`).toBeGreaterThanOrEqual(2);
+  }
+}
+
 describe('the desktop survives anything you throw at it', () => {
   const SEEDS = [1, 42, 777, 20260830, 31337, 99991];
 
-  for (const seed of SEEDS) {
-    it(`holds its invariants for seed ${seed}`, () => {
+  // These lean on opening and stacking, so stacks live long enough to be hit.
+  const STACK_SEEDS = [2, 1234, 8675309];
+  const RUNS = [...SEEDS.map((seed) => [seed, false]), ...STACK_SEEDS.map((seed) => [seed, true])];
+
+  for (const [seed, stackHeavy] of RUNS) {
+    it(`holds its invariants for seed ${seed}${stackHeavy ? ', mostly stacking' : ''}`, () => {
       const rand = rng(seed);
       const pick = (list) => list[Math.floor(rand() * list.length)];
       const dir = () => pick(['left', 'right', 'up', 'down']);
@@ -106,11 +198,34 @@ describe('the desktop survives anything you throw at it', () => {
         viewport: { w: 1600, h: 1000 }, gap: 8,
       }));
 
+      const tiledHere = (s) => s.windows
+        .filter((w) => w.ws === s.workspaces.current && participatesInLayout(w));
+      const stackTwo = (s) => {
+        const here = tiledHere(s);
+        if (here.length < 2) return null;
+        const source = pick(here);
+        return actions.stackWindows(source.id, pick(here.filter((w) => w !== source)).id);
+      };
+
       const OPS = [
         ['open', () => actions.openWindow(pick(APPS), {})],
+        ['stack', stackTwo],
+        // Mostly refusals: floating, hidden or another workspace.
+        ['stackAny', (s) => (s.windows.length ? actions.stackWindows(pick(s.windows).id, pick(s.windows).id) : null)],
+        ['unstack', (s) => (s.windows.length ? actions.unstackWindow(pick(s.windows).id) : null)],
+        ['cycle', (s) => (s.windows.length ? actions.cycleStack(pick(s.windows).id, pick([1, -1])) : null)],
+        ['dock', (s) => (s.windows.length
+          ? actions.dockWindow(pick(s.windows).id, pick(s.windows).id, pick(['left', 'right', 'top', 'bottom'])) : null)],
         ['close', (s) => (s.activeId ? actions.closeWindow(s.activeId) : null)],
         ['focus', (s) => (s.windows.length ? actions.focusWindow(pick(s.windows).id) : null)],
         ['focusDir', () => actions.focusDirection(dir())],
+        // The pointer passing over, which only reaches what is not covered.
+        ['hover', (s) => {
+          const here = s.windows.filter((w) => w.ws === s.workspaces.current && !w.m);
+          const open = here.filter((w) => !here.some((o) => o !== w && o.sn === SN.FULL && o.z > w.z));
+          return open.length ? actions.focusWindow(pick(open).id, { keepLayers: true }) : null;
+        }],
+        ['raiseFloating', () => actions.raiseFloating()],
         ['moveDir', (s) => (s.activeId ? actions.moveWindowDirection(s.activeId, dir()) : null)],
         ['resizeTile', (s) => (s.activeId ? actions.resizeTile(s.activeId, dir()) : null)],
         ['float', (s) => (s.activeId ? actions.toggleFloating(s.activeId) : null)],
@@ -135,15 +250,65 @@ describe('the desktop survives anything you throw at it', () => {
         })],
         ['retile', () => actions.retileAll()],
         ['launcher', () => actions.toggleLauncher()],
+        ['child', (s) => (s.activeId
+          ? { type: 'window/openChild', app: pick(APPS), parentId: s.activeId, title: 'About', id: `child-${rand()}` }
+          : null)],
+        ['unmax', (s) => (s.windows.length ? actions.unmaximizeWindow(pick(s.windows).id) : null)],
+        ['maxAny', (s) => (s.windows.length ? actions.maximizeWindow(pick(s.windows).id) : null)],
+        ['minAny', (s) => (s.windows.length ? actions.minimizeWindow(pick(s.windows).id) : null)],
+        ['restoreAny', (s) => (s.windows.length ? actions.restoreWindow(pick(s.windows).id) : null)],
+        ['toggleSplit', (s) => (s.activeId ? actions.toggleSplit(s.activeId) : null)],
+        ['rotate', () => actions.rotateLayout()],
+        ['equalize', () => actions.equalizeLayout()],
+        ['preference', () => actions.setSplitPreference(pick(['v', 'h', null]))],
+        ['resizeFloat', (s) => (s.activeId ? actions.resizeFloating(s.activeId, dir()) : null)],
+        ['center', (s) => (s.windows.length ? actions.centerWindow(pick(s.windows).id) : null)],
+        ['ratio', (s) => actions.setSplitRatio(s.workspaces.current, pick(['', 'a', 'b', 'ab', 'bb']), rand())],
       ];
 
-      for (let step = 0; step < 600; step += 1) {
+      if (stackHeavy) {
+        const favoured = OPS.filter(([name]) => name === 'open' || name === 'stack');
+        for (let i = 0; i < 8; i += 1) OPS.push(...favoured);
+      }
+
+      let stacked = 0;
+      for (let step = 0; step < (stackHeavy ? 350 : 600); step += 1) {
         const [name, make] = pick(OPS);
         const action = make(state);
         if (!action) continue;
+        const before = state;
         state = reducer(state, action);
-        invariants(state, `seed ${seed}, step ${step}, op ${name}`);
+        const where = `seed ${seed}, step ${step}, op ${name}`;
+        invariants(state, where);
+        if (Object.values(state.layouts).some((tree) => bsp.leaves(tree).some((l) => l.stack))) stacked += 1;
+
+        // Changing what is on screen never leaves it blank. One-directional:
+        // the user may open the start screen, or close it over nothing.
+        const changed = before.windows !== state.windows
+          || before.workspaces.current !== state.workspaces.current;
+        if (changed && !state.windows.some((w) => w.ws === state.workspaces.current && !w.m)) {
+          expect(state.launcherOpen, `${where}: blank screen`).toBe(true);
+        }
+
+        // After a screen change every floating title bar can still be reached,
+        // though the window may hang off the sides or the bottom.
+        if (name === 'env') {
+          const { w: vw, h: vh } = state.env.viewport;
+          for (const w of state.windows.filter((f) => f.floating)) {
+            expect(w.b.x, `${where}: left`).toBeLessThanOrEqual(vw - 32);
+            expect(w.b.x + w.b.w, `${where}: right`).toBeGreaterThanOrEqual(Math.min(32, w.b.w));
+            expect(w.b.y, `${where}: top`).toBeGreaterThanOrEqual(40);
+            expect(w.b.y, `${where}: bottom`).toBeLessThan(vh);
+          }
+        }
+        if (name === 'center' && state !== before) {
+          const { w: vw, h: vh } = state.env.viewport;
+          const { b } = state.windows.find((w) => w.id === state.activeId);
+          expect(isWhollyOnScreen(b, { w: vw, h: vh }), `${where}: not wholly on screen`).toBe(true);
+        }
       }
+
+      if (stackHeavy) expect(stacked, 'the run hardly ever made a stack').toBeGreaterThan(100);
 
       // It should still be a usable desktop at the end, not a pile of rubble.
       expect(state.workspaces.count).toBeGreaterThanOrEqual(1);

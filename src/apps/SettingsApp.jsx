@@ -1,13 +1,16 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useTheme } from "../ThemeContext.jsx";
 import { dispatch, actions, useKernel, select } from "../kernel/index.js";
 import { useSettings } from "../hooks/useSettings.jsx";
+import { resetExampleData } from "../features/apps/exampleData.js";
+import { SECTIONS } from "./SettingsSections.jsx";
+import { useDialogFocus } from "../hooks/useDialogFocus.js";
+import { AccentPicker, PresetPicker, RadiusPicker } from "../components/ThemeControls.jsx";
 import { Sun, Moon, RefreshCw, Download, Upload, Trash2, AlertTriangle } from "lucide-react";
 
 
 /** Colour tokens exposed in Settings, in the order they are shown. */
 const COLOR_TOKENS = [
-  ['accent', 'Accent Color'],
   ['accentText', 'Accent Text'],
   ['background', 'Background'],
   ['surface', 'Surface'],
@@ -32,19 +35,107 @@ function RangeSetting({ label, value, min, max, onChange, hint }) {
         value={value}
         aria-label={label}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full"
+        className="w-full theme-range"
       />
       {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
     </div>
   );
 }
 
+function ColorPicker({ label, value, onChange }) {
+  return (
+    <div className="flex items-center justify-between py-2">
+      <span className="text-sm">{label}</span>
+      <div className="flex items-center gap-2">
+        <input
+          type="color"
+          aria-label={label}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-8 h-8 border border-slate-300 cursor-pointer"
+        />
+        <span className="text-xs text-slate-500 font-mono">{value}</span>
+      </div>
+    </div>
+  );
+}
+
+function Switch({ label, checked, onChange }) {
+  return (
+    <label className="relative inline-flex items-center cursor-pointer">
+      <input
+        type="checkbox"
+        aria-label={label}
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="sr-only peer"
+      />
+      <div className="w-11 h-6 rounded-full bg-[var(--theme-control-active)] peer-checked:bg-[var(--theme-accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-[var(--theme-focus-ring)] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-[var(--theme-surface-elevated)] after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full peer-checked:after:bg-[var(--theme-accent-text)]"></div>
+    </label>
+  );
+}
+
+/** Reset Confirmation Modal */
+function ResetConfirm({ onCancel, onConfirm }) {
+  const ref = useRef(null);
+  // Cancel is first, so it is what takes focus: Enter must not reset anything.
+  const onKeyDown = useDialogFocus(ref, { onClose: onCancel, name: 'the reset confirmation' });
+  return (
+    <div className="fixed inset-0 bg-[var(--theme-overlay)] flex items-center justify-center z-50">
+      <div
+        ref={ref}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="reset-title"
+        aria-describedby="reset-detail"
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        data-popup
+        className="bg-[var(--theme-surface-elevated)] rounded-[var(--theme-radius)] border border-slate-300 p-6 max-w-md mx-4 shadow-xl"
+      >
+        <div className="flex items-start gap-3 mb-4">
+          <AlertTriangle className="text-[var(--theme-danger)] flex-shrink-0" size={24} />
+          <div>
+            <h3 id="reset-title" className="text-lg font-semibold mb-2">Reset All Settings?</h3>
+            <div id="reset-detail">
+              <p className="text-sm text-slate-600">
+                This will reset all settings to their default values, including:
+              </p>
+              <ul className="text-sm text-slate-600 mt-2 list-disc list-inside">
+                <li>Theme and appearance</li>
+                <li>Layout preferences</li>
+                <li>System settings</li>
+                <li>Notification preferences</li>
+                <li>App configurations</li>
+              </ul>
+              <p className="text-sm text-[var(--theme-danger-ink)] font-medium mt-3">
+                This action cannot be undone.
+              </p>
+            </div>
+          </div>
+        </div>
+        <div className="flex gap-3 justify-end">
+          <button onClick={onCancel} className="wc-toggle px-4 py-2">
+            Cancel
+          </button>
+          <button onClick={onConfirm} data-variant="danger" className="wc-toggle px-4 py-2">
+            Reset All Settings
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsApp() {
-  const { theme, presets, shadowLevels, motionLevels, motionEffects, setTheme, updateTheme, setColor, toggleLightDark, resetTheme, isLight } = useTheme();
+  const { theme, shadowLevels, motionLevels, motionEffects, setTheme, updateTheme, setColor, toggleLightDark, resetTheme, isLight } = useTheme();
   const focusFollowsMouse = useKernel(select.focusFollowsMouse);
   const { settings, updateSetting, resetSettings, resetSection, exportSettings, importSettings } = useSettings();
   const [activeSection, setActiveSection] = useState("Personalization");
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  /** What the last data action did, said in place rather than in an alert. */
+  const [status, setStatus] = useState('');
+  const [themeNote, setThemeNote] = useState('');
 
   const sections = ["System", "Display", "Network", "Sound", "Personalization", "Apps", "Privacy", "Data & Storage"];
 
@@ -69,11 +160,7 @@ export function SettingsApp() {
         const reader = new FileReader();
         reader.onload = (event) => {
           const success = importSettings(event.target.result);
-          if (success) {
-            alert('Settings imported successfully!');
-          } else {
-            alert('Failed to import settings. Invalid file format.');
-          }
+          setStatus(success ? 'Settings imported.' : 'That file is not a settings export.');
         };
         reader.readAsText(file);
       }
@@ -88,23 +175,8 @@ export function SettingsApp() {
   const confirmReset = () => {
     resetSettings();
     setShowResetConfirm(false);
-    alert('All settings have been reset to defaults.');
+    setStatus('All settings have been reset to defaults.');
   };
-
-  const ColorPicker = ({ label, value, onChange }) => (
-    <div className="flex items-center justify-between py-2">
-      <span className="text-sm">{label}</span>
-      <div className="flex items-center gap-2">
-        <input
-          type="color"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="w-8 h-8 border border-slate-300 cursor-pointer"
-        />
-        <span className="text-xs text-slate-500 font-mono">{value}</span>
-      </div>
-    </div>
-  );
 
   const renderContent = () => {
     switch (activeSection) {
@@ -119,14 +191,14 @@ export function SettingsApp() {
                 <div className="flex items-center gap-3 flex-wrap">
                   <button
                     onClick={toggleLightDark}
-                    className="flex items-center gap-2 px-4 py-2 border border-slate-300 hover:bg-slate-50 transition-colors rounded"
+                    className="wc-toggle flex items-center gap-2 px-4 py-2"
                   >
                     {isLight ? <Moon size={18} /> : <Sun size={18} />}
                     <span>{isLight ? 'Switch to Dark' : 'Switch to Light'}</span>
                   </button>
                   <button
-                    onClick={resetTheme}
-                    className="flex items-center gap-2 px-4 py-2 border border-slate-300 hover:bg-slate-50 transition-colors rounded"
+                    onClick={() => { resetTheme(); setThemeNote('Default theme restored.'); }}
+                    className="wc-toggle flex items-center gap-2 px-4 py-2"
                     title="Reset to the default dark theme"
                   >
                     <RefreshCw size={18} />
@@ -136,7 +208,19 @@ export function SettingsApp() {
                     <div className="w-2 h-2 rounded-full" style={{ backgroundColor: theme.colors.accent }}></div>
                     <span className="text-sm text-slate-600">{theme.name}</span>
                   </div>
+                  <span role="status" className="text-xs text-slate-500">{themeNote}</span>
                 </div>
+              </div>
+
+              <div>
+                <h3 className="text-lg font-medium mb-3">Theme Presets</h3>
+                <PresetPicker detailed />
+              </div>
+
+              <div>
+                <h3 className="text-lg font-medium mb-1">Accent Color</h3>
+                <p className="text-xs text-slate-500 mb-3">Kept when you switch themes. Label text adjusts for contrast.</p>
+                <AccentPicker />
               </div>
 
               <div>
@@ -156,6 +240,7 @@ export function SettingsApp() {
               <div>
                 <h3 className="text-lg font-medium mb-3">Shape &amp; Depth</h3>
                 <div className="space-y-4">
+                  <RadiusPicker />
                   <RangeSetting
                     label="Corner radius"
                     value={theme.radius}
@@ -256,7 +341,7 @@ export function SettingsApp() {
                       aria-label="Animation speed"
                       disabled={theme.motion.level === 'none'}
                       onChange={(e) => updateTheme({ motion: { ...theme.motion, speed: Number(e.target.value) } })}
-                      className="w-full"
+                      className="w-full theme-range"
                     />
                     <div className="text-xs text-slate-500 mt-1">
                       Lower is quicker. 1&times; is the default pace.
@@ -299,32 +384,6 @@ export function SettingsApp() {
                   <span className="text-sm">Focus follows mouse</span>
                 </label>
               </div>
-
-              <div>
-                <h3 className="text-lg font-medium mb-3">Theme Presets</h3>
-                <p className="text-xs text-slate-500 mb-3">Click any preset to apply it</p>
-                <div className="grid grid-cols-2 gap-3">
-                  {Object.entries(presets).map(([key, preset]) => (
-                    <button
-                      key={key}
-                      onClick={() => setTheme(key)}
-                      className="p-3 border border-slate-300 hover:border-slate-400 text-left transition-all hover:shadow-md"
-                      style={{ borderRadius: preset.radius + 'px' }}
-                      data-preset={key}
-                    >
-                      <div className="font-medium mb-1">{preset.name}</div>
-                      <div className="text-xs text-slate-500 mb-2">
-                        {preset.radius}px radius &middot; {preset.borderWidth}px border &middot; {preset.shadow} shadow
-                      </div>
-                      <div className="flex gap-1 mt-2">
-                        <div className="w-4 h-4" style={{ backgroundColor: preset.colors.accent }}></div>
-                        <div className="w-4 h-4" style={{ backgroundColor: preset.colors.surface }}></div>
-                        <div className="w-4 h-4" style={{ backgroundColor: preset.colors.background }}></div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
           </div>
         );
@@ -340,28 +399,12 @@ export function SettingsApp() {
                 <div className="space-y-3">
                   <div className="flex items-center justify-between py-2">
                     <span>Wi-Fi</span>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={settings.system.wifi}
-                        onChange={(e) => updateSetting('system.wifi', e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                    </label>
+                    <Switch label="Wi-Fi" checked={settings.system.wifi} onChange={(v) => updateSetting('system.wifi', v)} />
                   </div>
                   
                   <div className="flex items-center justify-between py-2">
                     <span>Bluetooth</span>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={settings.system.bluetooth}
-                        onChange={(e) => updateSetting('system.bluetooth', e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                    </label>
+                    <Switch label="Bluetooth" checked={settings.system.bluetooth} onChange={(v) => updateSetting('system.bluetooth', v)} />
                   </div>
                   
                   <div className="py-2">
@@ -374,8 +417,9 @@ export function SettingsApp() {
                       min="0"
                       max="100"
                       value={settings.system.volume}
+                      aria-label="Volume"
                       onChange={(e) => updateSetting('system.volume', parseInt(e.target.value))}
-                      className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
+                      className="w-full theme-range cursor-ew-resize"
                     />
                   </div>
                   
@@ -389,8 +433,9 @@ export function SettingsApp() {
                       min="0"
                       max="100"
                       value={settings.system.brightness}
+                      aria-label="Brightness"
                       onChange={(e) => updateSetting('system.brightness', parseInt(e.target.value))}
-                      className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
+                      className="w-full theme-range cursor-ew-resize"
                     />
                   </div>
                 </div>
@@ -409,29 +454,13 @@ export function SettingsApp() {
                 <h3 className="text-lg font-medium mb-3">Layout</h3>
                 <div className="space-y-3">
                   <div className="flex items-center justify-between py-2">
-                    <span>Show Labels</span>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={settings.layout.showLabels}
-                        onChange={(e) => updateSetting('layout.showLabels', e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                    </label>
+                    <span>Show Labels<span className="block text-xs text-slate-500">Window names on the taskbar</span></span>
+                    <Switch label="Show Labels" checked={settings.layout.showLabels} onChange={(v) => updateSetting('layout.showLabels', v)} />
                   </div>
                   
                   <div className="flex items-center justify-between py-2">
-                    <span>Compact Mode</span>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={settings.layout.compactMode}
-                        onChange={(e) => updateSetting('layout.compactMode', e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                    </label>
+                    <span>Compact Mode<span className="block text-xs text-slate-500">Tighter rows and headers in apps</span></span>
+                    <Switch label="Compact Mode" checked={settings.layout.compactMode} onChange={(v) => updateSetting('layout.compactMode', v)} />
                   </div>
                 </div>
               </div>
@@ -450,7 +479,8 @@ export function SettingsApp() {
                 <div className="space-y-3">
                   <button
                     onClick={handleExportSettings}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+                    data-variant="accent"
+                    className="wc-toggle flex items-center gap-2 px-4 py-2"
                   >
                     <Download size={18} />
                     Export Settings
@@ -458,7 +488,7 @@ export function SettingsApp() {
                   
                   <button
                     onClick={handleImportSettings}
-                    className="flex items-center gap-2 px-4 py-2 border border-slate-300 rounded hover:bg-slate-50 transition-colors"
+                    className="wc-toggle flex items-center gap-2 px-4 py-2"
                   >
                     <Upload size={18} />
                     Import Settings
@@ -467,23 +497,39 @@ export function SettingsApp() {
               </div>
               
               <div className="pt-4 border-t border-slate-200">
-                <h3 className="text-lg font-medium mb-3 text-red-600">Danger Zone</h3>
+                <h3 className="text-lg font-medium mb-1">Example data</h3>
+                <p className="text-sm text-slate-600 mb-3">
+                  Mail, notes, tasks, files and the rest remember what you change. This puts the originals back.
+                </p>
+                <button
+                  onClick={() => { resetExampleData(); setStatus('Example data is back to its originals.'); }}
+                  className="wc-toggle flex items-center gap-2 px-4 py-2"
+                >
+                  <RefreshCw size={18} />
+                  Reset Example Data
+                </button>
+                {status && <p role="status" className="text-sm mt-2">{status}</p>}
+              </div>
+
+              <div className="pt-4 border-t border-slate-200">
+                <h3 className="text-lg font-medium mb-3 text-[var(--theme-danger-ink)]">Danger Zone</h3>
                 <p className="text-sm text-slate-600 mb-3">
                   Reset all settings to their default values. This action cannot be undone.
                 </p>
                 <button
                   onClick={handleResetAllSettings}
-                  className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 transition-colors"
+                  data-variant="danger"
+                  className="wc-toggle flex items-center gap-2 px-4 py-2"
                 >
                   <Trash2 size={18} />
                   Reset All Settings
                 </button>
                 
-                <div className="mt-3 p-3 bg-yellow-50 border border-yellow-200 rounded text-sm">
+                <div className="mt-3 p-3 bg-[var(--theme-accent-soft)] border border-[var(--theme-accent)] rounded-[var(--theme-radius-sm)] text-sm">
                   <div className="flex items-start gap-2">
-                    <AlertTriangle size={16} className="text-yellow-600 mt-0.5" />
+                    <AlertTriangle size={16} className="text-[var(--theme-accent)] mt-0.5" />
                     <div>
-                      <strong>Keyboard shortcut:</strong> Press <kbd className="px-2 py-1 bg-white border border-slate-300 rounded text-xs">Ctrl</kbd> + <kbd className="px-2 py-1 bg-white border border-slate-300 rounded text-xs">Shift</kbd> + <kbd className="px-2 py-1 bg-white border border-slate-300 rounded text-xs">R</kbd> for emergency reset
+                      <strong>Keyboard shortcut:</strong> Press <kbd className="px-2 py-1 bg-[var(--theme-surface)] border border-slate-300 rounded text-xs">Ctrl+Shift+Alt+R</kbd> for emergency reset
                     </div>
                   </div>
                 </div>
@@ -499,13 +545,10 @@ export function SettingsApp() {
           </div>
         );
       
-      default:
-        return (
-          <div className="text-slate-600">
-            <h2 className="text-xl font-semibold mb-4">{activeSection}</h2>
-            <p>Settings for {activeSection.toLowerCase()} will be implemented here.</p>
-          </div>
-        );
+      default: {
+        const Section = SECTIONS[activeSection];
+        return <Section settings={settings} updateSetting={updateSetting} Switch={Switch} />;
+      }
     }
   };
 
@@ -513,61 +556,26 @@ export function SettingsApp() {
     <div className="h-full grid grid-cols-12">
       <div className="col-span-4 border-r border-slate-300 p-4 space-y-1">
         {sections.map(s => (
-          <div
+          <button
+            type="button"
             key={s}
             onClick={() => setActiveSection(s)}
-            className={`px-3 py-2 cursor-pointer flex items-center justify-between rounded ${
-              activeSection === s ? 'bg-blue-100 text-blue-700' : 'hover:bg-slate-100'
+            aria-current={activeSection === s || undefined}
+            className={`w-full text-left px-3 py-2 cursor-pointer flex items-center justify-between rounded ${
+              activeSection === s ? 'bg-[var(--theme-accent-soft)] shadow-[inset_2px_0_0_var(--theme-accent)]' : 'hover:bg-[var(--theme-control-hover)]'
             }`}
           >
             <span>{s}</span>
-            <span className="text-slate-400">›</span>
-          </div>
+            <span aria-hidden="true" className="text-slate-400">›</span>
+          </button>
         ))}
       </div>
       <div className="col-span-8 p-6 overflow-auto">
         {renderContent()}
       </div>
       
-      {/* Reset Confirmation Modal */}
       {showResetConfirm && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-lg p-6 max-w-md mx-4 shadow-xl">
-            <div className="flex items-start gap-3 mb-4">
-              <AlertTriangle className="text-red-600 flex-shrink-0" size={24} />
-              <div>
-                <h3 className="text-lg font-semibold mb-2">Reset All Settings?</h3>
-                <p className="text-sm text-slate-600">
-                  This will reset all settings to their default values, including:
-                </p>
-                <ul className="text-sm text-slate-600 mt-2 list-disc list-inside">
-                  <li>Theme and appearance</li>
-                  <li>Layout preferences</li>
-                  <li>System settings</li>
-                  <li>Notification preferences</li>
-                  <li>App configurations</li>
-                </ul>
-                <p className="text-sm text-red-600 font-medium mt-3">
-                  This action cannot be undone.
-                </p>
-              </div>
-            </div>
-            <div className="flex gap-3 justify-end">
-              <button
-                onClick={() => setShowResetConfirm(false)}
-                className="px-4 py-2 border border-slate-300 rounded hover:bg-slate-50 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmReset}
-                className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 transition-colors"
-              >
-                Reset All Settings
-              </button>
-            </div>
-          </div>
-        </div>
+        <ResetConfirm onCancel={() => setShowResetConfirm(false)} onConfirm={confirmReset} />
       )}
     </div>
   );

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { TileInputs } from './TileInputs.jsx';
 import { TilePreview } from './TilePreview.jsx';
+import { useExampleState } from '../features/apps/exampleData.js';
 
 /**
  * Widget Library Component
@@ -93,7 +94,8 @@ function WidgetLibrary({ onSelectWidget, onDragStart, tileSize, placedWidgetsCou
  * Demonstrates all tile features with live configuration
  */
 export function TileConfiguratorApp() {
-  const [config, setConfig] = useState({
+  // Saved, so the tile you built is still there after switching workspaces.
+  const [config, setConfig] = useExampleState('tileconfig', {
     icon: 'Mail',
     title: 'Sample App',
     showBadge: true,
@@ -428,7 +430,8 @@ export function TileConfiguratorApp() {
             <div className="flex gap-2 mb-4">
               <button
                 onClick={handleReset}
-                className="flex-1 px-3 py-2 bg-red-600 hover:bg-red-700 rounded text-sm font-medium transition-colors"
+                disabled={config.placedWidgets.length === 0}
+                className="flex-1 px-3 py-2 bg-red-600 hover:bg-red-700 disabled:bg-gray-600 disabled:cursor-not-allowed rounded text-sm font-medium transition-colors"
               >
                 Reset
               </button>

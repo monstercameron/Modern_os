@@ -18,9 +18,15 @@ Windows open into a dwindle layout: the first window owns the viewport, each new
 
 ![Three windows tiled in a BSP layout — Terminal on the left, Browser and Notes stacked on the right — none with title bars](docs/screenshots/windows.png)
 
+A floating window stays where you drop it, including part way off the sides or the bottom; the taskbar is the ceiling. If one is too far off to take hold of, right-click it or its taskbar button and pick **Center on screen**, or press `Ctrl+Shift+Alt+C`.
+
+To take a window to another workspace, drag it by its grab handle onto a workspace button in the taskbar. Let go there to send it, or keep holding until that workspace comes up and place it yourself; a tiled window shows the usual drop preview. `Esc` puts it back where it was. Nothing snaps or docks while the pointer is over the taskbar.
+
 Snapping and dragging by hand imply floating, because you cannot drag something the layout is positioning for you. The two-axis state machine that decides all of this — placement × display — lives in `src/kernel/windowState.js` and refuses transitions rather than inventing them.
 
 ![The same layout with the Browser floated out over the tiled windows, carrying a title bar](docs/screenshots/floating.png)
+
+A floating window starts in front. Move the pointer off it onto a tile, or click or keyboard-focus a tile, and the tiles come forward. It comes back when you ask for it: its taskbar entry (marked while it is behind), or `Ctrl+Shift+Alt+V` for all of them. Hovering never brings it back, and with focus-follows-mouse off hovering changes nothing.
 
 ## The keyboard is the interface
 
@@ -38,9 +44,21 @@ Hold `Ctrl+Shift` for a moment and the current bindings appear, read from the li
 | `$mod+Alt+←↑→↓` | Move it — tiled swaps with its neighbour, floating snaps |
 | `$mod+S` | Resize mode: bare arrows size, `Esc` leaves |
 | `$mod+V` · `$mod+F` | Toggle tiling/floating · toggle maximize |
+| `$mod+Alt+V` | Bring the floating windows back to the front |
+| `$mod+Alt+C` | Center the focused floating window on screen |
 | `$mod+H` · `$mod+U` | Hide the focused window · unhide the last one |
+| `$mod+Alt+U` | Pick from the hidden windows |
+| `$mod+Y` · `$mod+Alt+Y` | Flip the focused split · rotate the whole layout |
+| `$mod+Z` | Equalize the splits |
+| `$mod+Alt+S` | Stack the focused window on the nearest one, or unstack it |
+| `$mod+Alt+.` · `$mod+Alt+,` | Next · previous window in the stack |
+| `F6` · `Shift+F6` | Move between the taskbar, the desktop and the hidden windows |
+| `$mod+/` | List the shortcuts, and stay until closed |
+| `$mod+\` | Where the next window lands: auto, beside, below |
 | `$mod+Space` · `$mod+G` | Start screen · desktop agent |
 | `` $mod+` `` | The focused app's own agent |
+
+With `$mod` set to `Alt`, the chords written `$mod+Alt` use `Shift` instead, so they stay distinct. Tiled splits can also be dragged by the gap between them, and double-clicking a gap equalizes.
 
 Tab belongs to the focused window: it wraps inside it rather than walking out through the window behind and on into the taskbar. Moving between windows is what the chords above are for.
 
@@ -122,7 +140,7 @@ Deeper notes live in [`docs/`](docs/). The feature roadmap is in [`wants.md`](wa
 
 **Working** — BSP tiling with floating opt-out, five workspaces, the keymap and its cheatsheet, live tiles with nineteen feeds, the notification panel, per-app and desktop agents, the theme and motion engine, Task Manager over the real window list, and the tile configurator. All 36 apps render real content.
 
-**Known gaps** — the taskbar and start screen do not yet read the theme tokens, so switching to a light theme changes app interiors and the notification panel but leaves the shell dark. Hide/unhide is asymmetric: `$mod+U` restores the last hidden window with no picker and nothing showing what is hidden. There is no control over split direction, so you cannot choose whether the next window lands beside or below.
+**Known gaps** — the taskbar and start screen do not yet read the theme tokens, so switching to a light theme changes app interiors and the notification panel but leaves the shell dark.
 
 ## Built with
 

@@ -3,11 +3,17 @@ import {
   Star, Reply, Archive, Trash2, Send, Phone, Video, Mail as MailIcon,
   Mic, MicOff, VideoOff, PenSquare, Search, Hash, Users, Smile,
 } from 'lucide-react';
+import { readableText } from '../../services/theme.js';
 import {
   AppFrame, Button, Card, Row, Input, Tag, Muted, Empty, SectionTitle,
   Avatar, Segmented, Toggle, Field, Modal, Kbd,
 } from './AppFrame.jsx';
 import { MAIL, MESSAGES, CONTACTS, PEOPLE, personById } from './demoData.js';
+import { useExampleState } from './exampleData.js';
+import { runQuickAction, useIntent } from './intents.js';
+import { clockTime } from './playback.js';
+
+const personNamed = (name) => PEOPLE.find((p) => p.name === name);
 
 /* ------------------------------------------------------------------ Mail */
 
@@ -15,9 +21,13 @@ export function EmailApp() {
   const [folder, setFolder] = useState('inbox');
   const [selectedId, setSelectedId] = useState('m1');
   const [query, setQuery] = useState('');
-  const [mail, setMail] = useState(MAIL);
+  const [mail, setMail] = useExampleState('mail', MAIL);
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState({ to: 'sarah', subject: '', body: '' });
+
+  const compose = (to = 'sarah', subject = '') => { setDraft({ to, subject, body: '' }); setComposing(true); };
+  const discard = () => { setDraft({ to: 'sarah', subject: '', body: '' }); setComposing(false); };
+  useIntent('email', ({ action, to }) => { if (action === 'compose') compose(to); });
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -31,6 +41,9 @@ export function EmailApp() {
 
   const patch = (id, changes) => setMail((prev) => prev.map((m) => (m.id === id ? { ...m, ...changes } : m)));
   const open = (m) => { setSelectedId(m.id); if (m.unread) patch(m.id, { unread: false }); };
+
+  /** Who a reply goes to: the sender, or for your own mail, its recipient. */
+  const counterpart = (m) => (m.from === 'me' ? m.to ?? 'sarah' : m.from);
 
   const send = () => {
     const id = `m${Date.now()}`;
@@ -73,13 +86,13 @@ export function EmailApp() {
       subtitle={`${unread} unread · ${mail.filter((m) => m.folder === folder).length} in ${folder}`}
       toolbar={
         <>
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" className="w-28 app-hide-sm" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" className="w-28" />
           <Button variant="accent" onClick={() => setComposing(true)}><PenSquare size={12} /> New</Button>
         </>
       }
       sidebar={
         <div className="py-2">
-          {[['inbox', 'Inbox'], ['sent', 'Sent']].map(([id, label]) => (
+          {[['inbox', 'Inbox'], ['sent', 'Sent'], ['archive', 'Archive']].map(([id, label]) => (
             <Row key={id} selected={folder === id} onClick={() => setFolder(id)} className="flex items-center justify-between">
               <span>{label}</span>
               {id === 'inbox' && unread > 0 && <Tag tone="accent">{unread}</Tag>}
@@ -90,7 +103,7 @@ export function EmailApp() {
             {PEOPLE.slice(0, 4).map((p) => (
               <button key={p.id} onClick={() => setQuery(p.name.split(' ')[0])}
                 className="flex items-center gap-2 py-1 w-full text-left">
-                <Avatar person={p} size={20} />
+                <Avatar person={p} size={20} decorative />
                 <span className="truncate text-[12px]">{p.name}</span>
               </button>
             ))}
@@ -109,10 +122,12 @@ export function EmailApp() {
           {list.map((m) => {
             const person = personById(m.from) || { name: 'You', initials: 'ME', color: 'var(--theme-accent)' };
             return (
-              <Row key={m.id} selected={m.id === selectedId} onClick={() => open(m)}
+              <div key={m.id} className="relative">
+              <Row selected={m.id === selectedId} onClick={() => open(m)}
                 className="border-b" style={{ borderBottomColor: 'var(--theme-border)' }}>
-                <div className="flex items-start gap-2">
-                  <Avatar person={person} />
+                <div className="flex items-start gap-2 pr-6">
+                  {m.unread && <span className="sr-only">Unread.</span>}
+                  <Avatar person={person} decorative />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2">
                       <span className={`truncate ${m.unread ? 'font-semibold' : ''}`}>{person.name}</span>
@@ -121,13 +136,15 @@ export function EmailApp() {
                     <div className={`truncate text-[12px] ${m.unread ? 'font-medium' : ''}`}>{m.subject}</div>
                     <Muted className="text-[11px] block truncate">{m.preview}</Muted>
                   </div>
-                  <button onClick={(e) => { e.stopPropagation(); patch(m.id, { starred: !m.starred }); }}
-                    aria-label={m.starred ? 'Unstar' : 'Star'} className="shrink-0 pt-0.5">
-                    <Star size={12} fill={m.starred ? 'currentColor' : 'none'}
-                      style={{ color: m.starred ? 'var(--theme-accent)' : 'var(--theme-text-muted)' }} />
-                  </button>
                 </div>
               </Row>
+              <button onClick={() => patch(m.id, { starred: !m.starred })}
+                aria-label={`Star ${m.subject}`} aria-pressed={Boolean(m.starred)}
+                className="absolute right-1.5 bottom-1.5 p-1.5">
+                <Star size={12} fill={m.starred ? 'currentColor' : 'none'}
+                  style={{ color: m.starred ? 'var(--theme-accent)' : 'var(--theme-text-muted)' }} />
+              </button>
+              </div>
             );
           })}
         </div>
@@ -138,14 +155,22 @@ export function EmailApp() {
               <h2 className="text-base font-semibold mb-1">{selected.subject}</h2>
               <div className="flex items-center gap-2 mb-3 flex-wrap">
                 <Muted className="text-[12px]">
-                  {(personById(selected.from) || { name: 'You' }).name} · {selected.time}
+                  {selected.from === 'me' && selected.to
+                    ? `You to ${personById(selected.to)?.name}`
+                    : (personById(selected.from) || { name: 'You' }).name} · {selected.time}
                 </Muted>
                 <div className="ml-auto flex gap-1.5">
-                  <Button onClick={() => { setDraft({ to: selected.from, subject: `Re: ${selected.subject}`, body: '' }); setComposing(true); }}>
+                  <Button onClick={() => compose(counterpart(selected), `Re: ${selected.subject.replace(/^Re: /, '')}`)}>
                     <Reply size={12} /> Reply
                   </Button>
-                  <Button onClick={() => patch(selected.id, { folder: 'archive' })} aria-label="Archive message"><Archive size={12} /></Button>
-                  <Button variant="danger" onClick={() => setMail((prev) => prev.filter((m) => m.id !== selected.id))}>
+                  <Button
+                    onClick={() => patch(selected.id, { folder: selected.folder === 'archive' ? 'inbox' : 'archive' })}
+                    aria-label={selected.folder === 'archive' ? 'Move to inbox' : 'Archive message'}
+                    title={selected.folder === 'archive' ? 'Move to inbox' : 'Archive'}
+                  >
+                    <Archive size={12} />
+                  </Button>
+                  <Button variant="danger" aria-label="Delete message" title="Delete" onClick={() => setMail((prev) => prev.filter((m) => m.id !== selected.id))}>
                     <Trash2 size={12} />
                   </Button>
                 </div>
@@ -159,12 +184,12 @@ export function EmailApp() {
           open={composing}
           title="New message"
           onClose={() => setComposing(false)}
-          footer={<><Button onClick={() => setComposing(false)}>Discard</Button><Button variant="accent" onClick={send}><Send size={12} /> Send</Button></>}
+          footer={<><Button onClick={discard}>Discard</Button><Button variant="accent" onClick={send}><Send size={12} /> Send</Button></>}
         >
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <Muted className="text-[11px] w-12">To</Muted>
-              <select value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })}
+              <select aria-label="To" value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })}
                 className="flex-1 px-2 py-1.5 text-[12px] border outline-none"
                 style={{ backgroundColor: 'var(--theme-surface-alt)', color: 'var(--theme-text)', borderColor: 'var(--theme-border)' }}>
                 {PEOPLE.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -172,6 +197,7 @@ export function EmailApp() {
             </div>
             <Input value={draft.subject} onChange={(e) => setDraft({ ...draft, subject: e.target.value })} placeholder="Subject" />
             <textarea
+              aria-label="Message"
               value={draft.body}
               onChange={(e) => setDraft({ ...draft, body: e.target.value })}
               placeholder="Write your message"
@@ -179,6 +205,7 @@ export function EmailApp() {
               className="w-full px-2 py-1.5 text-[12px] border outline-none resize-none"
               style={{ backgroundColor: 'var(--theme-surface-alt)', color: 'var(--theme-text)', borderColor: 'var(--theme-border)' }}
             />
+            <Muted className="text-[11px] block">Example mail: it lands in Sent here and goes nowhere else.</Muted>
           </div>
         </Modal>
       </div>
@@ -191,9 +218,17 @@ export function EmailApp() {
 export function MessagesApp() {
   const [who, setWho] = useState('sarah');
   const [draft, setDraft] = useState('');
-  const [threads, setThreads] = useState(MESSAGES);
+  const [threads, setThreads] = useExampleState('messages', MESSAGES);
   const [typing, setTyping] = useState(false);
   const scrollRef = useRef(null);
+  const inputRef = useRef(null);
+
+  useIntent('messages', ({ contact }) => {
+    const person = personNamed(contact);
+    if (person) setWho(person.id);
+    inputRef.current?.focus();
+  });
+  const conversations = threads[who] ? Object.keys(threads) : [...Object.keys(threads), who];
 
   const thread = threads[who] || [];
 
@@ -236,13 +271,13 @@ export function MessagesApp() {
       }}
       sidebar={
         <div className="py-2">
-          {Object.keys(threads).map((id) => {
+          {conversations.map((id) => {
             const p = personById(id);
-            const last = threads[id][threads[id].length - 1];
+            const last = threads[id]?.[threads[id].length - 1];
             return (
               <Row key={id} selected={who === id} onClick={() => setWho(id)}>
                 <div className="flex items-center gap-2">
-                  <Avatar person={p} />
+                  <Avatar person={p} decorative />
                   <div className="min-w-0">
                     <div className="truncate text-[12px] font-medium">{p.name}</div>
                     <Muted className="text-[11px] truncate block">{last?.text}</Muted>
@@ -255,7 +290,7 @@ export function MessagesApp() {
       }
     >
       <div className="h-full flex flex-col">
-        <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-1.5">
+        <div ref={scrollRef} role="log" aria-label={`Messages with ${personById(who).name}`} tabIndex={0} className="flex-1 overflow-y-auto p-3 space-y-1.5">
           {thread.map((m) => (
             <div key={m.id} className={`flex ${m.from === 'me' ? 'justify-end' : 'justify-start'}`}>
               <div className="max-w-[80%] px-2.5 py-1.5 text-[12px]"
@@ -264,16 +299,18 @@ export function MessagesApp() {
                   color: m.from === 'me' ? 'var(--theme-accent-text)' : 'var(--theme-text)',
                   borderRadius: 'var(--theme-radius-sm)',
                 }}>
+                <span className="sr-only">{m.from === 'me' ? 'You: ' : `${personById(who).name}: `}</span>
                 {m.text}
-                <div className="text-[9px] opacity-70 mt-0.5">{m.time}</div>
+                <div className="text-[9px] mt-0.5">{m.time}</div>
               </div>
             </div>
           ))}
           {typing && (
             <div className="flex justify-start">
               <div className="px-2.5 py-2 flex gap-1" style={{ backgroundColor: 'var(--theme-surface-alt)', borderRadius: 'var(--theme-radius-sm)' }}>
+                <span className="sr-only">{personById(who).name} is typing</span>
                 {[0, 1, 2].map((i) => (
-                  <span key={i} className="w-1.5 h-1.5 rounded-full"
+                  <span key={i} aria-hidden="true" className="w-1.5 h-1.5 rounded-full"
                     style={{ backgroundColor: 'var(--theme-text-muted)', animation: `pulse 1s ${i * 0.15}s infinite` }} />
                 ))}
               </div>
@@ -292,8 +329,8 @@ export function MessagesApp() {
 
         <form onSubmit={(e) => { e.preventDefault(); send(); }}
           className="flex gap-2 p-2 border-t shrink-0" style={{ borderColor: 'var(--theme-border)' }}>
-          <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Message ${personById(who).name}`} />
-          <Button variant="accent" type="submit" disabled={!draft.trim()}><Send size={13} /></Button>
+          <Input ref={inputRef} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Message ${personById(who).name}`} />
+          <Button variant="accent" type="submit" aria-label="Send" disabled={!draft.trim()}><Send size={13} /></Button>
         </form>
       </div>
     </AppFrame>
@@ -317,9 +354,16 @@ const CHANNEL_SEED = {
 
 export function ChatApp() {
   const [channel, setChannel] = useState('standup');
-  const [channels, setChannels] = useState(CHANNEL_SEED);
+  const [channels, setChannels] = useExampleState('chat', CHANNEL_SEED);
   const [draft, setDraft] = useState('');
-  const [reactions, setReactions] = useState({});
+  const [reactions, setReactions] = useExampleState('chat.reactions', {});
+  const inputRef = useRef(null);
+
+  useIntent('chat', ({ action }) => {
+    if (action !== 'openChat') return;
+    setChannel('standup');
+    inputRef.current?.focus();
+  });
 
   const post = () => {
     const text = draft.trim();
@@ -370,12 +414,12 @@ export function ChatApp() {
       }
     >
       <div className="h-full flex flex-col">
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        <div role="log" aria-label={`#${channel} messages`} tabIndex={0} className="flex-1 overflow-y-auto p-3 space-y-3">
           {channels[channel].map((m) => {
             const p = personById(m.who) || { name: 'You', initials: 'ME', color: 'var(--theme-accent)', role: '' };
             return (
               <div key={m.id} className="flex gap-2 group">
-                <Avatar person={p} />
+                <Avatar person={p} decorative />
                 <div className="min-w-0 flex-1">
                   <div className="text-[12px] font-medium">
                     {p.name} {p.role && <Muted className="text-[10px] font-normal">{p.role}</Muted>}
@@ -386,6 +430,7 @@ export function ChatApp() {
                       const count = reactions[`${channel}:${m.id}:${e}`] || 0;
                       return (
                         <button key={e} onClick={() => react(m.id, e)}
+                          aria-label={`React ${e}${count ? `, ${count}` : ''}`}
                           className="px-1.5 py-0.5 text-[10px] border transition-opacity"
                           style={{
                             borderColor: count ? 'var(--theme-accent)' : 'var(--theme-border)',
@@ -405,8 +450,8 @@ export function ChatApp() {
         </div>
         <form onSubmit={(e) => { e.preventDefault(); post(); }}
           className="flex gap-2 p-2 border-t shrink-0" style={{ borderColor: 'var(--theme-border)' }}>
-          <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Message #${channel}`} />
-          <Button variant="accent" type="submit" disabled={!draft.trim()}><Send size={13} /></Button>
+          <Input ref={inputRef} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={`Message #${channel}`} />
+          <Button variant="accent" type="submit" aria-label="Send" disabled={!draft.trim()}><Send size={13} /></Button>
         </form>
       </div>
     </AppFrame>
@@ -416,8 +461,25 @@ export function ChatApp() {
 /* -------------------------------------------------------------- Contacts */
 
 export function ContactsApp() {
-  const [contacts, setContacts] = useState(CONTACTS);
+  const [contacts, setContacts] = useExampleState('contacts', CONTACTS);
   const [selected, setSelected] = useState(CONTACTS[0].id);
+  /** A simulated call: who with, and for how many seconds. */
+  const [call, setCall] = useState(null);
+  const ringing = Boolean(call && !call.ended);
+
+  useEffect(() => {
+    if (!ringing) return undefined;
+    const t = setInterval(() => setCall((c) => ({ ...c, seconds: c.seconds + 1 })), 1000);
+    return () => clearInterval(t);
+  }, [ringing]);
+
+  const startCall = (id) => setCall({ id, seconds: 0, ended: false });
+  useIntent('contacts', ({ action, contact }) => {
+    const hit = personNamed(contact);
+    if (!hit) return;
+    setSelected(hit.id);
+    if (action === 'call') startCall(hit.id);
+  });
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState('all');
 
@@ -433,7 +495,7 @@ export function ContactsApp() {
       appId="contacts"
       title="Contacts"
       subtitle={`${contacts.length} people · ${contacts.filter((c) => c.starred).length} starred`}
-      toolbar={<Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" className="w-28 app-hide-sm" />}
+      toolbar={<Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" className="w-28" />}
       console={{
         intro: 'Contacts console. Find someone by name or role.',
         suggestions: ['who works on data?', "sarah's email", 'star mike'],
@@ -458,9 +520,14 @@ export function ContactsApp() {
           {list.map((c) => (
             <Row key={c.id} selected={c.id === selected} onClick={() => setSelected(c.id)}>
               <div className="flex items-center gap-2">
-                <Avatar person={c} />
+                <Avatar person={c} decorative />
                 <span className="truncate text-[12px] flex-1">{c.name}</span>
-                {c.starred && <Star size={10} fill="currentColor" style={{ color: 'var(--theme-accent)' }} />}
+                {c.starred && (
+                  <>
+                    <Star size={10} fill="currentColor" style={{ color: 'var(--theme-accent)' }} />
+                    <span className="sr-only">starred</span>
+                  </>
+                )}
               </div>
             </Row>
           ))}
@@ -470,7 +537,7 @@ export function ContactsApp() {
       {!person ? <Empty title="No matches" hint="Try a different search." /> : (
         <div className="p-4">
           <div className="flex items-center gap-3 mb-4">
-            <Avatar person={person} size={48} />
+            <Avatar person={person} size={48} decorative />
             <div className="min-w-0">
               <div className="text-base font-semibold truncate">{person.name}</div>
               <Muted>{person.role}</Muted>
@@ -481,10 +548,25 @@ export function ContactsApp() {
             </Button>
           </div>
           <div className="flex gap-2 mb-4 flex-wrap">
-            <Button><Phone size={12} /> Call</Button>
-            <Button><Video size={12} /> Video</Button>
-            <Button><MailIcon size={12} /> Mail</Button>
+            <Button onClick={() => startCall(person.id)} disabled={ringing && call.id === person.id}>
+              <Phone size={12} /> Call
+            </Button>
+            <Button onClick={() => runQuickAction('videocall', { action: 'join' })}><Video size={12} /> Video</Button>
+            <Button onClick={() => runQuickAction('email', { action: 'compose', to: person.id })}><MailIcon size={12} /> Mail</Button>
           </div>
+          {call && call.id === person.id && (
+            <Card className="p-3 mb-4 flex items-center gap-2" accent={!call.ended}>
+              <div className="min-w-0 flex-1" role="status">
+                <div className="text-[12px] font-medium">
+                  {call.ended ? 'Call ended' : `Calling ${person.name.split(' ')[0]}`} · {clockTime(call.seconds)}
+                </div>
+                <Muted className="text-[11px]">Simulated call: no number is dialled and no audio is used.</Muted>
+              </div>
+              {call.ended
+                ? <Button onClick={() => setCall(null)}>Dismiss</Button>
+                : <Button variant="danger" onClick={() => setCall((c) => ({ ...c, ended: true }))}>End call</Button>}
+            </Card>
+          )}
           <Card className="divide-y" style={{ borderColor: 'var(--theme-border)' }}>
             <Field label="Email">{person.email}</Field>
             <Field label="Phone">{person.phone}</Field>
@@ -505,6 +587,7 @@ export function VideoCallApp() {
   const [seconds, setSeconds] = useState(0);
   const [speaking, setSpeaking] = useState('sarah');
   const participants = PEOPLE.slice(0, 4);
+  useIntent('videocall', ({ action }) => { if (action === 'join') setInCall(true); });
 
   useEffect(() => {
     if (!inCall) return undefined;
@@ -567,22 +650,38 @@ export function VideoCallApp() {
                     boxShadow: active ? '0 0 0 2px var(--theme-accent)' : 'none',
                     transitionDuration: 'var(--motion-fast)',
                   }}>
-                  <span className="grid place-items-center text-sm font-semibold text-white"
-                    style={{ width: 40, height: 40, backgroundColor: p.color, borderRadius: '50%' }}>{p.initials}</span>
+                  <span aria-hidden="true" className="grid place-items-center text-sm font-semibold"
+                    style={{ width: 40, height: 40, backgroundColor: p.color, color: readableText(p.color), borderRadius: '50%' }}>{p.initials}</span>
                   <span className="absolute bottom-1 left-2 text-[10px] flex items-center gap-1">
                     {p.name.split(' ')[0]}
-                    {active && <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: 'var(--theme-success)' }} />}
+                    {active && (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: 'var(--theme-success)' }} />
+                        <span className="sr-only">speaking</span>
+                      </>
+                    )}
                   </span>
                 </div>
               );
             })}
+            {/* You: where the mic and camera buttons show what they did. */}
+            <div data-self-view className="relative grid place-items-center min-h-[86px]"
+              style={{ backgroundColor: 'var(--theme-surface-alt)', borderRadius: 'var(--theme-radius-sm)' }}>
+              {camera
+                ? <span className="grid place-items-center text-sm font-semibold"
+                    style={{ width: 40, height: 40, borderRadius: '50%', backgroundColor: 'var(--theme-accent)', color: 'var(--theme-accent-text)' }}>ME</span>
+                : <Muted className="text-[11px] flex items-center gap-1"><VideoOff size={13} /> Camera off</Muted>}
+              <span className="absolute bottom-1 left-2 text-[10px] flex items-center gap-1">
+                You {muted && <MicOff size={10} aria-label="muted" />}
+              </span>
+            </div>
           </div>
           <div className="flex gap-2 justify-center shrink-0 flex-wrap">
             <Button active={muted} onClick={() => setMuted((m) => !m)}>
               {muted ? <MicOff size={13} /> : <Mic size={13} />} {muted ? 'Unmute' : 'Mute'}
             </Button>
             <Button active={!camera} onClick={() => setCamera((c) => !c)}>
-              {camera ? <Video size={13} /> : <VideoOff size={13} />} Camera
+              {camera ? <Video size={13} /> : <VideoOff size={13} />} Camera<span className="sr-only">{camera ? ' on' : ' off'}</span>
             </Button>
             <Button variant="danger" onClick={leave}>Leave</Button>
           </div>

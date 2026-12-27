@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { AppShell } from "./AppShell.jsx";
-import { store } from "../kernel/index.js";
+import { store, dispatch, actions, select, useKernel } from "../kernel/index.js";
 import { motion } from "framer-motion";
 import { 
   Activity, 
@@ -124,17 +124,22 @@ export function TaskManagerApp() {
     };
   }, [generateResourceUsage]);
 
+  // The window you are already in cannot be focused any further.
+  const activeId = useKernel(select.activeWindowId);
+  const launcherOpen = useKernel((s) => s.launcherOpen);
+
   // Action handlers
+  // These act on the real windows; the kernel then publishes the events above.
   const handleFocus = useCallback((windowId) => {
-    eventBus.publish(TOPICS.WINDOW_FOCUS, { windowId });
+    dispatch([actions.closeLauncher(), actions.focusWindow(windowId)]);
   }, []);
 
   const handleMinimize = useCallback((windowId) => {
-    eventBus.publish(TOPICS.WINDOW_MINIMIZE, { windowId });
+    dispatch(actions.minimizeWindow(windowId));
   }, []);
 
   const handleClose = useCallback((windowId) => {
-    eventBus.publish(TOPICS.WINDOW_CLOSE, { windowId });
+    dispatch(actions.closeWindow(windowId));
   }, []);
 
   // Sort processes
@@ -263,37 +268,40 @@ export function TaskManagerApp() {
                 <tr className="text-xs text-slate-600">
                   <th 
                     className="text-left px-4 py-3 font-medium cursor-pointer hover:bg-slate-200 transition-colors"
+                    aria-sort={sortBy === 'name' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : undefined}
                     onClick={() => handleSort('name')}
                   >
-                    <div className="flex items-center gap-1">
+                    <button type="button" className="w-full flex items-center gap-1 font-medium cursor-pointer">
                       App Name
                       {sortBy === 'name' && (
                         <span className="text-slate-400">{sortOrder === 'asc' ? '↑' : '↓'}</span>
                       )}
-                    </div>
+                    </button>
                   </th>
                   <th className="text-left px-4 py-3 font-medium">Window ID</th>
                   <th 
                     className="text-right px-4 py-3 font-medium cursor-pointer hover:bg-slate-200 transition-colors"
+                    aria-sort={sortBy === 'memory' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : undefined}
                     onClick={() => handleSort('memory')}
                   >
-                    <div className="flex items-center justify-end gap-1">
+                    <button type="button" className="w-full flex items-center justify-end gap-1 font-medium cursor-pointer">
                       Memory
                       {sortBy === 'memory' && (
                         <span className="text-slate-400">{sortOrder === 'asc' ? '↑' : '↓'}</span>
                       )}
-                    </div>
+                    </button>
                   </th>
                   <th 
                     className="text-right px-4 py-3 font-medium cursor-pointer hover:bg-slate-200 transition-colors"
+                    aria-sort={sortBy === 'cpu' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : undefined}
                     onClick={() => handleSort('cpu')}
                   >
-                    <div className="flex items-center justify-end gap-1">
+                    <button type="button" className="w-full flex items-center justify-end gap-1 font-medium cursor-pointer">
                       CPU
                       {sortBy === 'cpu' && (
                         <span className="text-slate-400">{sortOrder === 'asc' ? '↑' : '↓'}</span>
                       )}
-                    </div>
+                    </button>
                   </th>
                   <th className="text-left px-4 py-3 font-medium">Status</th>
                   <th className="text-right px-4 py-3 font-medium">Actions</th>
@@ -357,36 +365,31 @@ export function TaskManagerApp() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
-                        <motion.button
+                        <button
                           onClick={() => handleFocus(process.windowId)}
-                          className="p-1.5 hover:bg-slate-200 rounded transition-colors"
+                          disabled={process.windowId === activeId && !launcherOpen}
+                          className="p-1.5 hover:bg-slate-200 rounded transition-colors disabled:opacity-40 disabled:cursor-default"
                           title="Focus window"
-                          whileHover={{ scale: 1.1 }}
-                          whileTap={{ scale: 0.9 }}
-                          transition={{ type: 'spring', stiffness: 400, damping: 30, mass: 0.8 }}
+                          aria-label={`Focus ${process.appName}`}
                         >
                           <Maximize2 className="w-4 h-4 text-slate-600" />
-                        </motion.button>
-                        <motion.button
+                        </button>
+                        <button
                           onClick={() => handleMinimize(process.windowId)}
                           className="p-1.5 hover:bg-slate-200 rounded transition-colors"
                           title="Minimize window"
-                          whileHover={{ scale: 1.1 }}
-                          whileTap={{ scale: 0.9 }}
-                          transition={{ type: 'spring', stiffness: 400, damping: 30, mass: 0.8 }}
+                          aria-label={`Minimize ${process.appName}`}
                         >
                           <Minimize2 className="w-4 h-4 text-slate-600" />
-                        </motion.button>
-                        <motion.button
+                        </button>
+                        <button
                           onClick={() => handleClose(process.windowId)}
                           className="p-1.5 hover:bg-red-100 rounded transition-colors"
                           title="Close window"
-                          whileHover={{ scale: 1.1 }}
-                          whileTap={{ scale: 0.9 }}
-                          transition={{ type: 'spring', stiffness: 400, damping: 30, mass: 0.8 }}
+                          aria-label={`Close ${process.appName}`}
                         >
                           <X className="w-4 h-4 text-red-600" />
-                        </motion.button>
+                        </button>
                       </div>
                     </td>
                   </motion.tr>

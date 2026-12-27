@@ -6,6 +6,9 @@ import {
   AppFrame, Button, Card, Row, Input, Muted, Tag, SectionTitle, Field, Kbd, Empty,
 } from './AppFrame.jsx';
 import { store } from '../../kernel/index.js';
+import { useWindowKeys } from '../../hooks/useWindowKeys.js';
+import { useExampleState } from './exampleData.js';
+import { useIntent } from './intents.js';
 import keymap, { MOD_CHOICES } from '../../services/keymap.js';
 
 /* -------------------------------------------------------------- Terminal */
@@ -21,6 +24,13 @@ const FS = {
   '~': ['projects', 'notes.md', 'readme.md'],
   '~/projects': ['modern-os', 'scratch'],
   '~/projects/modern-os': ['src', 'docs', 'package.json'],
+};
+
+/** Output for the npm scripts. Written out by hand: nothing is run. */
+const NPM = {
+  dev: 'VITE ready in 312 ms\n  Local:   http://localhost:5173/',
+  test: 'Test Files  12 passed (12)\n     Tests  180 passed (180)',
+  build: '1884 modules transformed.\ndist/index.html   0.46 kB\n✓ built in 2.1s',
 };
 
 export function TerminalApp() {
@@ -58,6 +68,7 @@ export function TerminalApp() {
           'theme             show the active theme tokens',
           'keys              list the desktop key bindings',
           'echo <text>       print text',
+          'npm run <script>  dev, test or build (simulated)',
           'clear             clear the screen',
         ].join('\n'));
         break;
@@ -104,6 +115,13 @@ export function TerminalApp() {
       case 'echo':
         say(args.join(' '));
         break;
+      case 'npm': {
+        const script = args[0] === 'run' ? args[1] : args[0];
+        say(NPM[script]
+          ? `[simulated — no command is executed]\n${NPM[script]}`
+          : 'npm: try `npm run dev`, `npm run test` or `npm run build`.');
+        break;
+      }
       case 'clear':
         setHistory([]);
         break;
@@ -112,7 +130,11 @@ export function TerminalApp() {
     }
   };
 
+  useIntent('terminal', ({ action, command }) => { if (action === 'rerun') run(command); });
+
   const onKeyDown = (e) => {
+    // The desktop's chords reach a focused field too; they are not the shell's.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Enter') { run(input); setInput(''); return; }
     if (e.key === 'ArrowUp') {
       e.preventDefault();
@@ -127,6 +149,23 @@ export function TerminalApp() {
       else { setPastIndex(next); setInput(past[next]); }
     }
   };
+
+  /*
+   * Typing works as soon as the window has the keyboard: the first key moves
+   * the caret to the prompt, and the browser types it there.
+   */
+  const screenRef = useRef(null);
+  const inputRef = useRef(null);
+  useWindowKeys(screenRef, (e) => {
+    const { key, target } = e;
+    // ~ is the console's, and Enter or Space on a button presses it.
+    if (key === '~' || ((key === 'Enter' || key === ' ') && target.closest('button'))) return;
+    if (key.length > 1 && !['Backspace', 'Enter', 'ArrowUp', 'ArrowDown'].includes(key)) return;
+    inputRef.current.focus();
+    // The rest were aimed at the window, so the prompt has not heard them.
+    if (key === 'Backspace') { e.preventDefault(); setInput((v) => v.slice(0, -1)); }
+    else onKeyDown(e);
+  });
 
   return (
     <AppFrame
@@ -148,6 +187,7 @@ export function TerminalApp() {
       }}
     >
       <div
+        ref={screenRef}
         className="h-full w-full p-3 font-mono text-[12px] leading-relaxed overflow-auto cursor-text"
         style={{ backgroundColor: '#0a0a0a', color: '#6ee7a8' }}
         onClick={(e) => e.currentTarget.querySelector('input')?.focus()}
@@ -160,6 +200,7 @@ export function TerminalApp() {
         <div className="flex items-center gap-1.5">
           <span style={{ color: '#5eead4' }}>{cwd}$</span>
           <input
+            ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
@@ -260,11 +301,12 @@ export function BrowserApp() {
   const [address, setAddress] = useState('modernos:start');
   const [stack, setStack] = useState(['modernos:start']);
   const [pointer, setPointer] = useState(0);
-  const [bookmarks, setBookmarks] = useState(['modernos:docs']);
+  const [bookmarks, setBookmarks] = useExampleState('browser.bookmarks', ['modernos:docs']);
   const [loading, setLoading] = useState(false);
 
-  const go = (next) => {
-    if (!PAGES[next]) return false;
+  const go = (typed) => {
+    const next = typed.trim();
+    if (!next) return false;
     setLoading(true);
     setTimeout(() => setLoading(false), 260);
     setStack((s) => [...s.slice(0, pointer + 1), next]);
@@ -278,12 +320,13 @@ export function BrowserApp() {
   const forward = () => { if (pointer < stack.length - 1) { setPointer((p) => p + 1); setUrl(stack[pointer + 1]); setAddress(stack[pointer + 1]); } };
 
   const page = PAGES[url];
+  useIntent('browser', ({ url: wanted }) => { if (wanted) go(wanted); });
 
   return (
     <AppFrame
       appId="browser"
       title="Browser"
-      subtitle={`${page?.title || 'Not found'} · ${url}`}
+      subtitle={`${page?.title || 'Offline'} · ${url}`}
       console={{
         intro: 'Browser console. Open a page, or list what is available.',
         suggestions: ['open docs', 'list pages', 'bookmark this'],
@@ -334,7 +377,7 @@ export function BrowserApp() {
 
         <div className="flex-1 overflow-auto">
           {page ? page.render(go) : (
-            <Empty title="Page not found" hint={`Nothing is served at "${url}".`}
+            <Empty title="This demo browser is offline" hint={`No request was sent to "${url}". Only the modernos: pages are built in.`}
               action={<Button onClick={() => go('modernos:start')}>Go to start</Button>} />
           )}
         </div>

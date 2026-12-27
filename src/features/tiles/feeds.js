@@ -124,6 +124,12 @@ const FEEDS = {
       };
     },
   },
+  // Each update turns a couple of squares in the faces mosaic.
+  contacts: {
+    every: [5000, 9000],
+    effect: 'mosaic',
+    build: () => ({ headline: pick(SENDERS) }),
+  },
   news: {
     every: [10000, 19000],
     effect: 'flip',

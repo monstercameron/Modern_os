@@ -24,10 +24,10 @@ export function ResizeModeBar() {
           className="absolute left-1/2 bottom-14 z-[1800] flex items-center gap-2.5 px-3 py-1.5 border pointer-events-none"
           style={{
             x: '-50%',
-            backgroundColor: 'var(--theme-surface)',
+            backgroundColor: 'var(--theme-surface-elevated)',
             borderColor: 'var(--theme-accent)',
             borderRadius: 'var(--theme-radius)',
-            boxShadow: 'var(--theme-shadow)',
+            boxShadow: '0 0 0 3px var(--theme-accent-soft), var(--theme-shadow)',
           }}
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -39,7 +39,7 @@ export function ResizeModeBar() {
             Resize
           </span>
           <span className="text-[11px]" style={{ color: 'var(--theme-text-muted)' }}>
-            arrows size the window · Esc to leave
+            arrows size the window · Alt+arrows move it · Esc to leave
           </span>
         </motion.div>
       )}

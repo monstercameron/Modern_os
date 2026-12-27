@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useSettings } from '../hooks/useSettings.jsx';
 import { useTheme } from '../ThemeContext.jsx';
+import { WindowControlButton, WindowHeaderBar } from './WindowControls.jsx';
 
 /**
  * Quick Settings Panel
@@ -56,19 +57,14 @@ export function QuickSettings({ onClose }) {
   };
 
   // Quick settings toggle button component
-  const QuickToggle = ({ icon: Icon, label, active, onClick, activeColor = 'var(--theme-accent)' }) => (
+  const QuickToggle = ({ icon: Icon, label, active, onClick }) => (
     <motion.button
       onClick={onClick}
       whileHover={{ scale: 1.02 }}
       whileTap={{ scale: 0.98 }}
       transition={springConfig}
-      className="flex flex-col items-center justify-center p-4 rounded-lg border"
-      style={{
-        backgroundColor: active ? activeColor : 'var(--theme-surface)',
-        borderColor: active ? activeColor : 'var(--theme-border)',
-        color: active ? 'white' : 'var(--theme-text)',
-        cursor: 'pointer'
-      }}
+      aria-pressed={active}
+      className="wc-toggle flex flex-col items-center justify-center p-4 cursor-pointer"
     >
       <Icon size={24} strokeWidth={2} />
       <span className="text-xs font-medium mt-2">{label}</span>
@@ -78,8 +74,9 @@ export function QuickSettings({ onClose }) {
   // Slider component
   const QuickSlider = ({ icon: Icon, label, value, onChange, max = 100 }) => (
     <div 
-      className="p-4 rounded-lg border"
+      className="p-4 border"
       style={{
+        borderRadius: 'var(--theme-radius-sm)',
         backgroundColor: 'var(--theme-surface)',
         borderColor: 'var(--theme-border)',
         color: 'var(--theme-text)'
@@ -98,7 +95,7 @@ export function QuickSettings({ onClose }) {
         max={max}
         value={value}
         onChange={onChange}
-        className="w-full h-2 rounded-full appearance-none cursor-pointer"
+        className="w-full h-2 rounded-full appearance-none cursor-ew-resize"
         style={{
           background: `linear-gradient(to right, var(--theme-accent) 0%, var(--theme-accent) ${value}%, var(--theme-border) ${value}%, var(--theme-border) 100%)`
         }}
@@ -112,31 +109,22 @@ export function QuickSettings({ onClose }) {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -20 }}
       transition={springConfig}
-      className="absolute top-12 right-3 z-[1700] w-80 rounded-lg shadow-2xl border"
+      className="absolute top-12 right-3 z-[1700] w-80 overflow-hidden border"
       style={{
-        backgroundColor: 'var(--theme-surface)',
+        borderRadius: 'var(--theme-radius)',
+        boxShadow: 'var(--theme-shadow)',
+        backgroundColor: 'var(--theme-surface-elevated)',
         borderColor: 'var(--theme-border)'
       }}
     >
-      {/* Header */}
-      <div 
-        className="flex items-center justify-between px-4 py-3 border-b"
-        style={{ borderColor: 'var(--theme-border)' }}
-      >
-        <h3 
-          className="text-sm font-semibold"
-          style={{ color: 'var(--theme-text)' }}
-        >
-          Quick Settings
-        </h3>
-        <button
-          onClick={onClose}
-          className="p-1 rounded hover:bg-white/10"
-          style={{ color: 'var(--theme-text)' }}
-        >
-          <X size={16} />
-        </button>
-      </div>
+      <WindowHeaderBar
+        title="Quick Settings"
+        actions={(
+          <WindowControlButton label="Close" variant="danger" onClick={onClose}>
+            <X size={16} />
+          </WindowControlButton>
+        )}
+      />
 
       {/* Quick Toggles Grid */}
       <div className="p-4 space-y-4">
@@ -193,11 +181,9 @@ export function QuickSettings({ onClose }) {
         }}
       >
         <button
-          className="w-full py-2 px-4 rounded text-sm font-medium"
-          style={{
-            backgroundColor: 'var(--theme-accent)',
-            color: 'white'
-          }}
+          type="button"
+          data-variant="accent"
+          className="wc-toggle w-full py-2 px-4 text-sm font-medium"
           onClick={onClose}
         >
           All Settings

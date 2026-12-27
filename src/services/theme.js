@@ -109,7 +109,7 @@ export const PRESETS = {
     mode: 'dark',
     colors: {
       accent: '#3b82f6',
-      accentText: '#f8fafc',
+      accentText: '#061020',
       background: '#0b1220',
       surface: '#111c33',
       surfaceAlt: '#0e1729',
@@ -131,7 +131,7 @@ export const PRESETS = {
     mode: 'dark',
     colors: {
       accent: '#a855f7',
-      accentText: '#faf5ff',
+      accentText: '#16072b',
       background: '#171021',
       surface: '#241733',
       surfaceAlt: '#1d1229',
@@ -192,6 +192,73 @@ export const PRESETS = {
     windowGap: 12,
   },
 
+  nord: {
+    name: 'Nord',
+    mode: 'dark',
+    colors: {
+      accent: '#88c0d0',
+      accentText: '#0b1220',
+      background: '#2e3440',
+      surface: '#3b4252',
+      surfaceAlt: '#343b49',
+      text: '#eceff4',
+      textMuted: '#b8c2d6',
+      border: '#4c566a',
+      danger: '#bf616a',
+      success: '#a3be8c',
+    },
+    radius: 4,
+    borderWidth: 1,
+    shadow: 'medium',
+    tileGap: 8,
+    windowGap: 8,
+  },
+
+  warmPaper: {
+    name: 'Warm Paper',
+    mode: 'light',
+    colors: {
+      accent: '#a8481f',
+      accentText: '#ffffff',
+      background: '#eee6d8',
+      surface: '#faf6ee',
+      surfaceAlt: '#f1eadd',
+      surfaceElevated: '#fffdf8',
+      text: '#2b2118',
+      textMuted: '#6b5d4f',
+      border: '#d8ccb8',
+      danger: '#b42318',
+      success: '#3f7d3a',
+    },
+    radius: 6,
+    borderWidth: 1,
+    shadow: 'soft',
+    tileGap: 8,
+    windowGap: 10,
+  },
+
+  obsidian: {
+    name: 'Obsidian',
+    mode: 'dark',
+    colors: {
+      accent: '#a5b4fc',
+      accentText: '#0b1220',
+      background: '#050507',
+      surface: '#101014',
+      surfaceAlt: '#0b0b0e',
+      text: '#e7e7ee',
+      textMuted: '#93939f',
+      border: '#26262e',
+      danger: '#fb7185',
+      success: '#4ade80',
+    },
+    radius: 8,
+    borderWidth: 1,
+    shadow: 'strong',
+    tileGap: 8,
+    windowGap: 10,
+  },
+
   highContrast: {
     name: 'High Contrast',
     mode: 'dark',
@@ -215,6 +282,90 @@ export const PRESETS = {
   },
 };
 
+// Every preset knows its own key, which survives edits to the theme's name.
+for (const [key, preset] of Object.entries(PRESETS)) preset.preset = key;
+
+/** Accent colours offered alongside the freeform picker. */
+export const ACCENT_SWATCHES = [
+  { id: 'sky', name: 'Sky', value: '#38bdf8' },
+  { id: 'indigo', name: 'Indigo', value: '#4f46e5' },
+  { id: 'violet', name: 'Violet', value: '#7c3aed' },
+  { id: 'rose', name: 'Rose', value: '#e11d48' },
+  { id: 'amber', name: 'Amber', value: '#f59e0b' },
+  { id: 'emerald', name: 'Emerald', value: '#10b981' },
+  { id: 'teal', name: 'Teal', value: '#0f766e' },
+  { id: 'slate', name: 'Slate', value: '#64748b' },
+];
+
+export const RADIUS_OPTIONS = [
+  { name: 'Sharp', value: 0 },
+  { name: 'Subtle', value: 4 },
+  { name: 'Rounded', value: 8 },
+];
+
+const HEX = /^#[0-9a-f]{6}$/i;
+export const isHexColor = (value) => typeof value === 'string' && HEX.test(value);
+
+/** WCAG 2.x relative luminance of a #rrggbb colour. */
+function luminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG contrast ratio, 1 to 21. */
+export function contrastRatio(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * The label colour to put on a fill. White or the desktop's near-black,
+ * whichever reads better; a few mid tones clear 4.5:1 with neither, and those
+ * get pure black, which always does when white does not.
+ */
+export function readableText(background) {
+  if (!isHexColor(background)) return '#ffffff';
+  const [best, ratio] = ['#ffffff', '#0b1220']
+    .map((c) => [c, contrastRatio(background, c)])
+    .sort((a, b) => b[1] - a[1])[0];
+  return ratio >= 4.5 ? best : '#000000';
+}
+
+/** Nudge a colour until it stands out (3:1) from the surface behind it. */
+function visibleOn(color, surface, mode) {
+  if (!isHexColor(color) || !isHexColor(surface)) return color;
+  let out = color;
+  for (let step = 1; step <= 8 && contrastRatio(out, surface) < 3; step += 1) {
+    out = shade(color, (mode === 'light' ? -0.1 : 0.1) * step);
+  }
+  return out;
+}
+
+/** `a` with `share` of `b` mixed in, as color-mix(in srgb) would. */
+function mix(a, b, share) {
+  const channel = (hex, at) => parseInt(hex.slice(at, at + 2), 16);
+  return `#${[1, 3, 5].map((at) => Math.round(channel(a, at) * (1 - share) + channel(b, at) * share)
+    .toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * A colour for small text: the one asked for if it reads at 4.5:1 on every
+ * background given, otherwise the nearest shade of it that does.
+ */
+function legibleOn(color, backgrounds, mode) {
+  if (!isHexColor(color) || !backgrounds.every(isHexColor)) return color;
+  const worst = (c) => Math.min(...backgrounds.map((b) => contrastRatio(c, b)));
+  let out = color;
+  for (let step = 1; step <= 20 && worst(out) < 4.5; step += 1) {
+    out = shade(color, (mode === 'light' ? -0.05 : 0.05) * step);
+  }
+  return out;
+}
+
 /** camelCase -> kebab-case for CSS variable names. */
 const kebab = (s) => s.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
@@ -222,10 +373,19 @@ const kebab = (s) => s.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 export function normalizeTheme(theme) {
   const base = PRESETS[theme?.mode === 'light' ? 'light' : 'dark'];
   const motion = { ...DEFAULT_THEME.motion, ...(base.motion || {}), ...(theme?.motion || {}) };
+  const accentOverride = isHexColor(theme?.accentOverride) ? theme.accentOverride : null;
+  const colors = { ...base.colors, ...(theme?.colors || {}) };
+  if (accentOverride) {
+    colors.accent = accentOverride;
+    colors.accentText = readableText(accentOverride);
+  } else if (theme?.colors?.accent && !theme.colors.accentText) {
+    colors.accentText = readableText(colors.accent);
+  }
   return {
     ...base,
     ...theme,
-    colors: { ...base.colors, ...(theme?.colors || {}) },
+    accentOverride,
+    colors,
     motion: {
       ...motion,
       level: MOTION_LEVELS.includes(motion.level) ? motion.level : 'full',
@@ -331,9 +491,47 @@ export function themeToCssVars(input) {
   }
 
   // Derived colours so components do not have to compute them.
-  vars['--theme-accent-hover'] = shade(t.colors.accent, t.mode === 'light' ? -0.12 : 0.12);
+  // Hover moves away from the label colour, so the label only gains contrast.
+  const darkLabel = isHexColor(t.colors.accentText) && luminance(t.colors.accentText) < 0.2;
+  vars['--theme-accent-hover'] = shade(t.colors.accent, darkLabel ? 0.12 : -0.12);
   vars['--theme-accent-soft'] = `color-mix(in srgb, ${t.colors.accent} 18%, transparent)`;
   vars['--theme-overlay'] = t.mode === 'light' ? 'rgba(0,0,0,.35)' : 'rgba(0,0,0,.55)';
+
+  const { surface, text, border } = t.colors;
+  const elevated =
+    t.colors.surfaceElevated ?? (t.mode === 'light' ? '#ffffff' : shade(surface, 0.05));
+  vars['--theme-surface-elevated'] = elevated;
+  vars['--theme-chrome-bg'] = t.colors.chromeBg ?? surface;
+  vars['--theme-chrome-border'] = t.colors.chromeBorder ?? border;
+
+  // Control states are tints of the text colour, so they read on any surface.
+  const tint = (pct) => `color-mix(in srgb, ${text} ${pct}%, transparent)`;
+  vars['--theme-control-bg'] = t.colors.controlBg ?? tint(7);
+  vars['--theme-control-hover'] = t.colors.controlHover ?? tint(13);
+  vars['--theme-control-active'] = t.colors.controlActive ?? tint(21);
+  vars['--theme-control-border'] = t.colors.controlBorder ?? tint(18);
+  vars['--theme-focus-ring'] = t.colors.focusRing ?? visibleOn(t.colors.accent, surface, t.mode);
+  vars['--theme-danger-text'] = t.colors.dangerText ?? readableText(t.colors.danger);
+
+  /*
+   * Text has to read on everything it lands on: the plain surfaces, a hovered
+   * row and a selected one. Muted text is adjusted in place; the accent, danger
+   * and success colours keep their fills and get an `-ink` shade for writing.
+   */
+  const { accent, background, surfaceAlt, textMuted } = t.colors;
+  const grounds = [background, surface, surfaceAlt, elevated];
+  if (grounds.every(isHexColor) && isHexColor(text) && isHexColor(accent)) {
+    // Tinted: a selected row, then a control's own tint, the last on a raised panel.
+    grounds.push(mix(surface, accent, 0.18), mix(surfaceAlt, accent, 0.18), mix(surface, text, 0.07),
+      mix(elevated, text, 0.07));
+  }
+  vars['--theme-text-muted'] = legibleOn(textMuted, grounds, t.mode);
+  // An accent tag on a selected row is the tint twice over.
+  const doubled = grounds.length > 4 ? [mix(mix(surface, accent, 0.18), accent, 0.18)] : [];
+  vars['--theme-accent-ink'] = legibleOn(accent, [...grounds, ...doubled], t.mode);
+  for (const name of ['danger', 'success']) {
+    vars[`--theme-${name}-ink`] = legibleOn(t.colors[name], grounds, t.mode);
+  }
 
   // Shape.
   vars['--theme-radius'] = `${t.radius}px`;
@@ -383,4 +581,5 @@ export function applyTheme(input, root = typeof document !== 'undefined' ? docum
 export default {
   PRESETS, DEFAULT_THEME, applyTheme, themeToCssVars, normalizeTheme, shade,
   resolveMotion, SHADOW_LEVELS, MOTION_LEVELS, MOTION_EFFECTS,
+  ACCENT_SWATCHES, RADIUS_OPTIONS, contrastRatio, readableText, isHexColor,
 };

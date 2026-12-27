@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Plus, Check, Trash2, ChevronLeft, ChevronRight, ArrowUp, ArrowDown,
   Eye, Pencil, Play, Maximize2,
@@ -8,16 +8,27 @@ import {
   Stat, Meter, Segmented, Avatar, Modal, Kbd, Toggle,
 } from './AppFrame.jsx';
 import { TASKS, NOTES, EVENTS, PEOPLE, personById } from './demoData.js';
+import { useExampleState } from './exampleData.js';
+import { useIntent } from './intents.js';
 
 /* ----------------------------------------------------------------- Tasks */
 
 const PRIORITIES = ['low', 'medium', 'high'];
 
 export function TasksApp() {
-  const [tasks, setTasks] = useState(TASKS);
+  const [tasks, setTasks] = useExampleState('tasks', TASKS);
   const [filter, setFilter] = useState('open');
   const [tag, setTag] = useState('all');
   const [draft, setDraft] = useState('');
+  /** The task being renamed, if any. */
+  const [editing, setEditing] = useState(null);
+  const addRef = useRef(null);
+
+  useIntent('tasks', ({ action }) => {
+    if (action !== 'addTask') return;
+    setFilter('open');
+    addRef.current?.focus();
+  });
 
   const tags = useMemo(() => ['all', ...new Set(tasks.map((t) => t.tag))], [tasks]);
 
@@ -31,14 +42,23 @@ export function TasksApp() {
   const remove = (id) => setTasks((p) => p.filter((t) => t.id !== id));
   const cyclePriority = (id) => setTasks((p) => p.map((t) => (
     t.id === id ? { ...t, priority: PRIORITIES[(PRIORITIES.indexOf(t.priority) + 1) % 3] } : t)));
-  const reorder = (id, dir) => setTasks((p) => {
-    const i = p.findIndex((t) => t.id === id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= p.length) return p;
-    const next = [...p];
-    [next[i], next[j]] = [next[j], next[i]];
-    return next;
-  });
+  // Past the neighbour on screen: swapping with one the filter hides would look like nothing happened.
+  const reorder = (id, dir) => {
+    const other = shown[shown.findIndex((t) => t.id === id) + dir];
+    if (!other) return;
+    setTasks((p) => {
+      const i = p.findIndex((t) => t.id === id);
+      const j = p.findIndex((t) => t.id === other.id);
+      const next = [...p];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+  };
+  const rename = () => {
+    const title = editing?.title.trim();
+    if (title) setTasks((p) => p.map((t) => (t.id === editing.id ? { ...t, title } : t)));
+    setEditing(null);
+  };
   const add = (title) => {
     if (!title.trim()) return;
     setTasks((p) => [{ id: `t${Date.now()}`, title: title.trim(), done: false, priority: 'medium', due: 'Today', tag: tag === 'all' ? 'new' : tag }, ...p]);
@@ -96,13 +116,13 @@ export function TasksApp() {
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <SectionTitle>Progress</SectionTitle>
-            <Muted className="text-[10px]">{Math.round((done / tasks.length) * 100)}%</Muted>
+            <Muted className="text-[10px]">{Math.round((done / (tasks.length || 1)) * 100)}%</Muted>
           </div>
-          <Meter value={done} max={tasks.length} tone="success" />
+          <Meter value={done} max={tasks.length || 1} tone="success" />
         </div>
 
         <form onSubmit={(e) => { e.preventDefault(); add(draft); }} className="flex gap-2">
-          <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Add a task and press Enter" />
+          <Input ref={addRef} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Add a task and press Enter" />
           <Button variant="accent" type="submit" disabled={!draft.trim()} aria-label="Add task"><Plus size={13} /></Button>
         </form>
 
@@ -121,7 +141,16 @@ export function TasksApp() {
                 {t.done && <Check size={11} color="#fff" />}
               </button>
               <Muted className="text-[10px] font-mono w-4 shrink-0">{i + 1}</Muted>
-              <span className={`flex-1 min-w-0 truncate text-[12px] ${t.done ? 'line-through opacity-55' : ''}`}>{t.title}</span>
+              {editing?.id === t.id ? (
+                <form className="flex-1 min-w-0" onSubmit={(e) => { e.preventDefault(); rename(); }}>
+                  <Input autoFocus aria-label="Task title" value={editing.title}
+                    onChange={(e) => setEditing({ id: t.id, title: e.target.value })}
+                    onBlur={rename}
+                    onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setEditing(null); } }} />
+                </form>
+              ) : (
+                <span className={`flex-1 min-w-0 truncate text-[12px] ${t.done ? 'line-through opacity-55' : ''}`}>{t.title}</span>
+              )}
 
               <button onClick={() => cyclePriority(t.id)} title="Change priority">
                 <Tag tone={t.priority === 'high' ? 'danger' : t.priority === 'medium' ? 'accent' : 'default'}>{t.priority}</Tag>
@@ -130,8 +159,9 @@ export function TasksApp() {
 
               <div className="flex gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
                 style={{ transitionDuration: 'var(--motion-fast)' }}>
-                <button onClick={() => reorder(t.id, -1)} aria-label="Move up"><ArrowUp size={11} /></button>
-                <button onClick={() => reorder(t.id, 1)} aria-label="Move down"><ArrowDown size={11} /></button>
+                <button onClick={() => setEditing({ id: t.id, title: t.title })} aria-label="Rename"><Pencil size={11} /></button>
+                <button onClick={() => reorder(t.id, -1)} disabled={i === 0} className="disabled:opacity-30" aria-label="Move up"><ArrowUp size={11} /></button>
+                <button onClick={() => reorder(t.id, 1)} disabled={i === shown.length - 1} className="disabled:opacity-30" aria-label="Move down"><ArrowDown size={11} /></button>
                 <button onClick={() => remove(t.id)} aria-label="Delete" style={{ color: 'var(--theme-danger)' }}><Trash2 size={11} /></button>
               </div>
             </Card>
@@ -144,6 +174,13 @@ export function TasksApp() {
 
 /* ----------------------------------------------------------------- Notes */
 
+/** **bold** and _italic_ within a line. */
+const inline = (line) => line.split(/(\*\*[^*]+\*\*|\b_[^_]+_\b)/).map((part, i) => {
+  if (/^\*\*[^*]+\*\*$/.test(part)) return <strong key={i}>{part.slice(2, -2)}</strong>;
+  if (/^_[^_]+_$/.test(part)) return <em key={i}>{part.slice(1, -1)}</em>;
+  return part;
+});
+
 /** A deliberately small markdown renderer: headings, bullets, code and rules. */
 function renderMarkdown(src) {
   return src.split('\n').map((line, i) => {
@@ -151,26 +188,39 @@ function renderMarkdown(src) {
       const level = line.match(/^#+/)[0].length;
       const text = line.replace(/^#+\s/, '');
       const size = level === 1 ? 'text-base' : level === 2 ? 'text-sm' : 'text-[13px]';
-      return <div key={i} className={`${size} font-semibold mt-2 mb-1`}>{text}</div>;
+      return <div key={i} className={`${size} font-semibold mt-2 mb-1`}>{inline(text)}</div>;
     }
     if (/^\s*[-*]\s/.test(line)) {
       return (
         <div key={i} className="flex gap-2 text-[13px]">
           <span style={{ color: 'var(--theme-accent)' }}>•</span>
-          <span>{line.replace(/^\s*[-*]\s/, '')}</span>
+          <span>{inline(line.replace(/^\s*[-*]\s/, ''))}</span>
         </div>
       );
     }
     if (/^\s*$/.test(line)) return <div key={i} className="h-2" />;
-    return <div key={i} className="text-[13px] leading-relaxed">{line}</div>;
+    return <div key={i} className="text-[13px] leading-relaxed">{inline(line)}</div>;
   });
 }
 
 export function NotesApp() {
-  const [notes, setNotes] = useState(NOTES);
-  const [selected, setSelected] = useState(NOTES[0].id);
+  const [notes, setNotes] = useExampleState('notes', NOTES);
+  const [selected, setSelected] = useState(() => notes[0]?.id);
   const [mode, setMode] = useState('write');
   const [query, setQuery] = useState('');
+
+  const create = () => {
+    const n = { id: `n${Date.now()}`, title: 'Untitled', updated: 'just now', tag: 'new', body: '# Untitled\n\n' };
+    setNotes((p) => [n, ...p]);
+    setSelected(n.id);
+    setMode('write');
+  };
+  const destroy = (id) => {
+    const rest = notes.filter((n) => n.id !== id);
+    setNotes(rest);
+    setSelected(rest[0]?.id);
+  };
+  useIntent('notes', ({ action }) => { if (action === 'newNote') create(); });
 
   const list = notes.filter((n) => (n.title + n.body).toLowerCase().includes(query.toLowerCase()));
   const note = notes.find((n) => n.id === selected);
@@ -188,12 +238,12 @@ export function NotesApp() {
             options={[{ value: 'write', label: 'Write' }, { value: 'preview', label: 'Preview' }]}
             value={mode} onChange={setMode}
           />
-          <Button onClick={() => {
-            const n = { id: `n${Date.now()}`, title: 'Untitled', updated: 'just now', tag: 'new', body: '# Untitled\n\n' };
-            setNotes((p) => [n, ...p]);
-            setSelected(n.id);
-            setMode('write');
-          }} aria-label="New note"><Plus size={12} /></Button>
+          <Button data-primary onClick={create} aria-label="New note"><Plus size={12} /></Button>
+          {note && (
+            <Button variant="danger" onClick={() => destroy(note.id)} aria-label="Delete note" title="Delete note">
+              <Trash2 size={12} />
+            </Button>
+          )}
         </>
       }
       sidebar={
@@ -258,14 +308,17 @@ export function NotesApp() {
 
 export function CalendarApp() {
   const [day, setDay] = useState(0);
-  const [events, setEvents] = useState(EVENTS);
+  const [events, setEvents] = useExampleState('events', EVENTS);
   const [adding, setAdding] = useState(false);
+  useIntent('calendar', ({ action }) => { if (action === 'addEvent') setAdding(true); });
   const [form, setForm] = useState({ title: '', start: '10:00', end: '11:00' });
   const [selected, setSelected] = useState(null);
 
   const labels = ['Today', 'Tomorrow', 'Wednesday'];
-  const hours = Array.from({ length: 11 }, (_, i) => 8 + i);
   const forDay = events.filter((e) => (e.day ?? 0) === day);
+  const starts = forDay.map((e) => parseInt(e.start, 10)).filter(Number.isFinite);
+  const first = Math.min(8, ...starts);
+  const hours = Array.from({ length: Math.max(18, ...starts) - first + 1 }, (_, i) => first + i);
 
   const add = () => {
     if (!form.title.trim()) return;
@@ -281,9 +334,11 @@ export function CalendarApp() {
       subtitle={`${labels[day]} · ${forDay.length} events`}
       toolbar={
         <>
-          <Button variant="ghost" onClick={() => setDay((d) => Math.max(0, d - 1))} aria-label="Previous day"><ChevronLeft size={13} /></Button>
-          <span className="text-[12px] px-1 whitespace-nowrap">{labels[day]}</span>
-          <Button variant="ghost" onClick={() => setDay((d) => Math.min(2, d + 1))} aria-label="Next day"><ChevronRight size={13} /></Button>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" onClick={() => setDay((d) => Math.max(0, d - 1))} disabled={day === 0} aria-label="Previous day"><ChevronLeft size={13} /></Button>
+            <span className="text-[12px] px-1 whitespace-nowrap">{labels[day]}</span>
+            <Button variant="ghost" onClick={() => setDay((d) => Math.min(2, d + 1))} disabled={day === 2} aria-label="Next day"><ChevronRight size={13} /></Button>
+          </div>
           <Button variant="accent" onClick={() => setAdding(true)} aria-label="Add event"><Plus size={12} /></Button>
         </>
       }
@@ -325,7 +380,7 @@ export function CalendarApp() {
                       borderRadius: 'var(--theme-radius-sm)',
                     }}>
                     <div className="text-[12px] font-medium">{e.title}</div>
-                    <div className="text-[10px] opacity-80 flex items-center gap-1">
+                    <div className="text-[10px] flex items-center gap-1">
                       {e.start}–{e.end}
                       {e.people.length > 0 && (
                         <span className="flex -space-x-1 ml-1">
@@ -341,12 +396,12 @@ export function CalendarApp() {
         })}
 
         <Modal open={adding} title="New event" onClose={() => setAdding(false)}
-          footer={<><Button onClick={() => setAdding(false)}>Cancel</Button><Button variant="accent" onClick={add}>Add</Button></>}>
+          footer={<><Button onClick={() => setAdding(false)}>Cancel</Button><Button variant="accent" onClick={add} disabled={!form.title.trim()}>Add</Button></>}>
           <div className="space-y-2">
             <Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="What is it?" />
             <div className="flex gap-2">
-              <Input value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} placeholder="Start" />
-              <Input value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} placeholder="End" />
+              <Input type="time" aria-label="Start" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} />
+              <Input type="time" aria-label="End" value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} />
             </div>
           </div>
         </Modal>
@@ -370,24 +425,33 @@ export function CalendarApp() {
 
 /* ------------------------------------------------------------ Text editor */
 
+const SAMPLE_DOCUMENT =
+  '# Metro OS design\n\n' +
+  'The shell is the product. Apps are tenants that sit on shared services:\n' +
+  'an event bus, a window kernel, a theme engine and one keymap.\n\n' +
+  '## Open questions\n\n' +
+  '- Should split ratios be draggable?\n' +
+  '- Does monocle mode belong in the layout or the window state?\n';
+
 export function TextApp({ init }) {
-  const [text, setText] = useState(
-    init?.body ||
-    '# Metro OS design\n\n' +
-    'The shell is the product. Apps are tenants that sit on shared services:\n' +
-    'an event bus, a window kernel, a theme engine and one keymap.\n\n' +
-    '## Open questions\n\n' +
-    '- Should split ratios be draggable?\n' +
-    '- Does monocle mode belong in the layout or the window state?\n'
-  );
+  // A file opened from elsewhere is its own window; the scratch document is saved.
+  const [saved, setSaved] = useExampleState('text', SAMPLE_DOCUMENT);
+  const [opened, setOpened] = useState(init?.body);
+  const text = opened ?? saved;
+  const setText = opened === undefined ? setSaved : setOpened;
+  const editor = useRef(null);
   const [mode, setMode] = useState('write');
 
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
   const lines = text.split('\n').length;
   const reading = Math.max(1, Math.round(words / 200));
 
+  /** Wrap the selection; with none, put a sample word at the caret (or the end). */
   const wrap = (before, after = before) => {
-    setText((t) => `${t}${t.endsWith('\n') ? '' : '\n'}${before}text${after}`);
+    const el = editor.current;
+    const from = el ? el.selectionStart : text.length;
+    const to = el ? el.selectionEnd : text.length;
+    setText(`${text.slice(0, from)}${before}${text.slice(from, to) || 'text'}${after}${text.slice(to)}`);
   };
 
   return (
@@ -397,9 +461,11 @@ export function TextApp({ init }) {
       subtitle={`${words} words · ${lines} lines · ~${reading} min read`}
       toolbar={
         <>
-          <Button onClick={() => wrap('**')} title="Bold">B</Button>
-          <Button onClick={() => wrap('_')} title="Italic"><em>i</em></Button>
-          <Button onClick={() => setText((t) => `${t}\n- `)} title="Bullet">•</Button>
+          <div className="flex items-center gap-1">
+            <Button onClick={() => wrap('**')} title="Bold">B</Button>
+            <Button onClick={() => wrap('_')} title="Italic"><em>i</em></Button>
+            <Button onClick={() => setText((t) => `${t}\n- `)} title="Bullet">•</Button>
+          </div>
           <Segmented
             options={[{ value: 'write', label: 'Write' }, { value: 'preview', label: 'Preview' }]}
             value={mode} onChange={setMode}
@@ -423,6 +489,7 @@ export function TextApp({ init }) {
     >
       {mode === 'write' ? (
         <textarea
+          ref={editor}
           value={text}
           onChange={(e) => setText(e.target.value)}
           spellCheck={false}
@@ -461,9 +528,11 @@ export function PresentationApp() {
       subtitle={`${i + 1} of ${SLIDES.length}${presenting ? ' · presenting' : ''}`}
       toolbar={
         <>
-          <Button variant="ghost" onClick={() => go(i - 1)} aria-label="Previous slide"><ChevronLeft size={13} /></Button>
-          <Button variant="ghost" onClick={() => go(i + 1)} aria-label="Next slide"><ChevronRight size={13} /></Button>
-          <Button active={presenting} onClick={() => setPresenting((p) => !p)}>
+          <div className="flex items-center gap-1">
+            <Button variant="ghost" onClick={() => go(i - 1)} disabled={i === 0} aria-label="Previous slide"><ChevronLeft size={13} /></Button>
+            <Button variant="ghost" onClick={() => go(i + 1)} disabled={i === SLIDES.length - 1} aria-label="Next slide"><ChevronRight size={13} /></Button>
+          </div>
+          <Button data-primary active={presenting} onClick={() => setPresenting((p) => !p)}>
             {presenting ? <Maximize2 size={12} /> : <Play size={12} />} {presenting ? 'Exit' : 'Present'}
           </Button>
         </>
@@ -502,7 +571,7 @@ export function PresentationApp() {
             backgroundColor: presenting ? 'var(--theme-background)' : 'var(--theme-surface-alt)',
             borderRadius: 'var(--theme-radius)',
           }}
-          onClick={() => go(i + 1)}
+          onClick={() => go((i + 1) % SLIDES.length)}
           title="Click for the next slide"
         >
           <h2 className={`${presenting ? 'text-2xl' : 'text-xl'} font-semibold mb-3`}>{SLIDES[i].title}</h2>
@@ -515,6 +584,7 @@ export function PresentationApp() {
           <div className="flex gap-1 flex-1">
             {SLIDES.map((_, n) => (
               <button key={n} onClick={() => go(n)} aria-label={`Slide ${n + 1}`}
+                aria-current={n === i || undefined}
                 className="h-1 flex-1 transition-colors"
                 style={{ backgroundColor: n === i ? 'var(--theme-accent)' : 'var(--theme-border)', transitionDuration: 'var(--motion-fast)' }} />
             ))}

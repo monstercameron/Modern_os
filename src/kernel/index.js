@@ -77,7 +77,8 @@ export function dispatch(action) {
     if (!a) continue;
     const before = store.getState();
     const after = store.dispatch(a);
-    announce(a, before, after);
+    // A refused or repeated action changed nothing, so there is nothing to tell.
+    if (after !== before) announce(a, before, after);
   }
   return store.getState();
 }

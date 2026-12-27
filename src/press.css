@@ -1,0 +1,92 @@
+/*
+ * Touch feedback, after Windows 8. The press itself (a shrink on `scale`) is
+ * services/pressFeedback.js, which also marks the element [data-press-active];
+ * what it looks like, pointer-over and toggles are here.
+ *
+ * Everything sits in a layer with :where(), so a component that sets its own
+ * transition, gradient or hover keeps it.
+ */
+
+/* A change of state (selected, pressed, checked) cross-fades. */
+@layer base {
+  :where(
+    button,
+    [role='button'],
+    [role='tab'],
+    [role='option'],
+    [role='switch'],
+    summary,
+    a[href],
+    select,
+    label,
+    .cursor-pointer
+  ):where(:not([data-tile], [role^='menuitem'])) {
+    transition:
+      background-color var(--motion-fast, 160ms) linear,
+      color var(--motion-fast, 160ms) linear,
+      border-color var(--motion-fast, 160ms) linear,
+      box-shadow var(--motion-fast, 160ms) linear;
+  }
+}
+
+/*
+ * Highlights are a flat wash of the label colour laid over whatever background
+ * the control has, so they work on light, dark and accent fills alike.
+ */
+@layer components {
+  /* Pointer-over, for controls that have no hover style of their own. */
+  @media (hover: hover) {
+    :where(button, [role='button'], [role='tab'], [role='option'], summary, .cursor-pointer):where(
+        :not(
+          .wc-btn,
+          .wc-toggle,
+          .wc-card,
+          .wc-pill,
+          .snap-cell,
+          .app-row,
+          label,
+          [data-tile],
+          [data-round-button],
+          [data-press='flat'],
+          [role^='menuitem'],
+          [class*='hover:bg-'],
+          :disabled,
+          [aria-disabled='true']
+        )
+      ):where(:hover) {
+      background-image: linear-gradient(color-mix(in srgb, currentColor 8%, transparent) 0 0);
+    }
+  }
+
+  :where([data-press-active]):where(:not([data-round-button], label:has(> input.sr-only))),
+  /* A switch drawn beside its hidden checkbox keeps the highlight to itself. */
+  :where([data-press-active] > input.sr-only + *) {
+    background-image: linear-gradient(color-mix(in srgb, currentColor 14%, transparent) 0 0);
+  }
+}
+
+/* Switch knobs slide on the same curve as everything else. */
+[role='switch'] > span,
+input[type='checkbox'].sr-only + div::after {
+  transition-duration: var(--motion-fast, 160ms);
+  transition-timing-function: cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+
+/*
+ * Popups that would otherwise blink into place: WinJS showPopup. It rises from
+ * below, so it never starts on top of the control that opened it. Nothing is
+ * left applied afterwards, and at motion "none" --motion-speed is 0.
+ */
+[data-popup] {
+  animation:
+    popup-fade calc(83ms * var(--motion-speed, 1)) linear calc(83ms * var(--motion-speed, 1)) backwards,
+    popup-rise calc(367ms * var(--motion-speed, 1)) cubic-bezier(0.1, 0.9, 0.2, 1) backwards;
+}
+
+@keyframes popup-fade {
+  from { opacity: 0; }
+}
+
+@keyframes popup-rise {
+  from { translate: 0 12px; }
+}

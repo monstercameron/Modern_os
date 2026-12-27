@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Terminal as TerminalIcon, X, CornerDownLeft } from 'lucide-react';
 import { useMotion } from '../../hooks/useMotion.js';
+import { useWindowKeys } from '../../hooks/useWindowKeys.js';
 import eventBus from '../../utils/eventBus.js';
 import { APP_CONSOLE_OPEN, APP_CONSOLE_ASK } from '../agent/desktopAgent.js';
+import { useDrawerResize } from './useDrawerResize.js';
 
 /**
  * The in-app console.
@@ -41,6 +43,7 @@ function baseCommands({ appTitle, suggestions }) {
 }
 
 export function AppConsole({
+  frameRef,
   appId,
   appTitle,
   intro,
@@ -56,41 +59,60 @@ export function AppConsole({
   const submitRef = useRef(null);
   const scrollRef = useRef(null);
   const motionSettings = useMotion();
+  const resize = useDrawerResize(`consoleHeight:${appId}`, open);
+  const hintRef = useRef(null);
 
   /*
-   * `~` opens the console. The listener is scoped to this app's frame so two
-   * open windows do not both react, and it stands down while the caret is in
-   * a field — otherwise a tilde could never be typed.
+   * On close the keyboard goes back where it came from, and the drawer stops
+   * being part of the page while it slides away. Declared ahead of the effect
+   * that takes focus, so the opener is still the focused element here.
    */
+  useEffect(() => {
+    if (!open) return undefined;
+    const opener = document.activeElement;
+    // This window's own: another window of the app has a console of its own.
+    const panel = () => frameRef.current?.querySelector('[data-app-console]');
+    panel()?.removeAttribute('inert');
+    return () => {
+      const el = panel();
+      const at = document.activeElement;
+      const here = !at || at === document.body || el?.contains(at);
+      el?.setAttribute('inert', '');
+      if (!here) return;
+      // The resting button that opened it is a new element by now.
+      const back = opener?.isConnected && opener !== document.body ? opener : hintRef.current;
+      back?.focus({ preventScroll: true });
+    };
+  }, [open, frameRef]);
+
+  /*
+   * `~` opens the console, from anywhere in its own window. It stands down
+   * while the caret is in a field — otherwise a tilde could never be typed.
+   */
+  useWindowKeys(frameRef, (e) => {
+    if (e.key === '~') setOpen(true);
+    else if (e.key === 'Escape' && open) setOpen(false);
+    else return;
+    e.preventDefault();
+  });
+
+  // Escape from the console's own field, which the above leaves alone.
   // `open` is read through a ref so the listener is attached once and never
   // sees a stale value — re-attaching on every toggle was dropping Escape.
   const openRef = useRef(false);
   useEffect(() => { openRef.current = open; }, [open]);
 
   useEffect(() => {
+    const frame = frameRef.current;
     const onKeyDown = (e) => {
-      const el = e.target;
-      const typing =
-        el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
-
-      if (e.key === '~' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(true);
-        return;
-      }
-      if (e.key === 'Escape' && openRef.current) {
-        // Stop here so the desktop keymap does not also act on this Escape.
-        e.stopPropagation();
-        setOpen(false);
-      }
+      if (e.key !== 'Escape' || !openRef.current) return;
+      // Stop here so the desktop keymap does not also act on this Escape.
+      e.stopPropagation();
+      setOpen(false);
     };
-
-    const frame = document.querySelector(`[data-app-frame="${appId}"]`);
-    const target = frame || window;
-    target.addEventListener('keydown', onKeyDown);
-    return () => target.removeEventListener('keydown', onKeyDown);
-  }, [appId]);
+    frame.addEventListener('keydown', onKeyDown);
+    return () => frame.removeEventListener('keydown', onKeyDown);
+  }, [frameRef]);
 
   /*
    * The desktop can open this console, or hand it a question, without the app
@@ -138,6 +160,8 @@ export function AppConsole({
 
     say('user', value);
     setInput('');
+    // A suggestion or the send button is about to disappear or be disabled.
+    inputRef.current?.focus({ preventScroll: true });
 
     const commands = baseCommands({ appTitle, suggestions });
 
@@ -178,6 +202,7 @@ export function AppConsole({
       {/* Resting hint, so the console is discoverable rather than a secret. */}
       {!open && (
         <button
+          ref={hintRef}
           onClick={() => setOpen(true)}
           className="shrink-0 flex items-center gap-1.5 px-3 py-1 text-[10px] border-t w-full text-left transition-colors"
           style={{
@@ -199,16 +224,29 @@ export function AppConsole({
         {open && (
           <motion.div
             key="console"
+            ref={resize.ref}
             data-app-console={appId}
             className="shrink-0 flex flex-col border-t overflow-hidden"
             style={{ borderColor: 'var(--theme-accent)', backgroundColor: 'var(--theme-surface-alt)' }}
             initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 260, opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={motionSettings.tween('fast')}
+            animate={{ height: resize.height, opacity: 1 }}
+            exit={{ height: 0, opacity: 0, transition: motionSettings.tween('fast') }}
+            // A drag has to track the pointer, not chase it.
+            transition={resize.dragging ? { duration: 0 } : motionSettings.tween('fast')}
           >
             <div
-              className="flex items-center gap-2 px-3 py-1.5 border-b shrink-0"
+              {...resize.handleProps}
+              className="group flex h-[9px] shrink-0 cursor-ns-resize touch-none select-none items-center justify-center"
+            >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none h-[3px] w-10 bg-[var(--theme-text-muted)] opacity-60 group-hover:bg-[var(--theme-accent)] group-hover:opacity-100 group-data-[dragging=true]:bg-[var(--theme-accent)] group-data-[dragging=true]:opacity-100"
+                style={{ borderRadius: 'var(--theme-radius-sm)' }}
+              />
+            </div>
+
+            <div
+              className="flex items-center gap-2 px-3 pb-1.5 border-b shrink-0"
               style={{ borderColor: 'var(--theme-border)' }}
             >
               <TerminalIcon size={12} style={{ color: 'var(--theme-accent)' }} />
@@ -221,12 +259,12 @@ export function AppConsole({
               </button>
             </div>
 
-            <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
+            <div ref={scrollRef} role="log" aria-label={`${appTitle} console transcript`} tabIndex={0} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
               {messages.map((m) => (
                 <div key={m.id} className="flex gap-2">
                   <span
                     className="text-[10px] font-mono shrink-0 pt-0.5 w-10 text-right"
-                    style={{ color: m.from === 'user' ? 'var(--theme-accent)' : 'var(--theme-text-muted)' }}
+                    style={{ color: m.from === 'user' ? 'var(--theme-accent-ink)' : 'var(--theme-text-muted)' }}
                   >
                     {m.from === 'user' ? 'you' : 'app'}
                   </span>
@@ -247,7 +285,7 @@ export function AppConsole({
             </div>
 
             {suggestions.length > 0 && messages.length <= 1 && (
-              <div className="px-3 pb-2 flex gap-1.5 flex-wrap shrink-0">
+              <div className="px-3 pb-2 flex gap-1.5 flex-wrap min-h-0 overflow-y-auto">
                 {suggestions.map((s) => (
                   <button
                     key={s}
@@ -276,6 +314,7 @@ export function AppConsole({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={`Ask ${appTitle} something, or /help`}
+                aria-label={`Ask ${appTitle} something`}
                 className="flex-1 bg-transparent outline-none text-[12px]"
                 style={{ color: 'var(--theme-text)' }}
                 spellCheck={false}

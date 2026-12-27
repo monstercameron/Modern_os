@@ -232,3 +232,44 @@ describe('bsp operations', () => {
     expect(leavesOf(tree)).toEqual(['a']);
   });
 });
+
+describe('reshaping a layout', () => {
+  /** a | (b | c) */
+  const columns = () => {
+    const forced = (tree, id, at) => bsp.insert(tree, id, at, new Map(), 'v');
+    return forced(forced(bsp.insert(null, 'a'), 'b', 'a'), 'c', 'b');
+  };
+
+  it('takes a forced direction over the longer axis', () => {
+    const tree = bsp.insert(bsp.insert(null, 'a'), 'b', 'a', new Map(), 'h');
+    expect(tree.dir).toBe('h');
+  });
+
+  it('equalizes columns into thirds, and a stack counts as one column', () => {
+    expect(bsp.equalize(columns()).ratio).toBeCloseTo(1 / 3);
+    const stacked = bsp.toggleDir(columns(), 'c');
+    expect(bsp.equalize(stacked).ratio).toBe(0.5);
+  });
+
+  it('flips one split or all of them, sharing what did not change', () => {
+    const tree = columns();
+    const one = bsp.toggleDir(tree, 'b');
+    expect([one.dir, one.b.dir]).toEqual(['v', 'h']);
+    expect(one.a).toBe(tree.a);
+    expect(bsp.toggleDir(tree, 'missing')).toBe(tree);
+    const all = bsp.rotate(tree);
+    expect([all.dir, all.b.dir]).toEqual(['h', 'h']);
+  });
+
+  it('sets a ratio by path and describes each split', () => {
+    const tree = bsp.setRatio(columns(), 'b', 0.01);
+    expect(tree.b.ratio).toBe(0.15);
+    expect(bsp.setRatio(tree, 'x', 0.5)).toBe(tree);
+
+    const bounds = bsp.computeBounds(tree, AREA, GAP);
+    const [root, inner] = bsp.splits(tree, AREA, GAP);
+    expect(inner.path).toBe('b');
+    expect(Math.abs(root.handle.x - (bounds.get('a').x + bounds.get('a').w))).toBeLessThanOrEqual(1);
+    expect(root.handle.w).toBe(GAP);
+  });
+});

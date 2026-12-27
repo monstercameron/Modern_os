@@ -10,12 +10,13 @@
  */
 
 import { SN, B0, TB, uid } from '../utils/constants.js';
-import { qb, ghostFromPoint } from '../utils/geometry.js';
+import { qb, ghostFromPoint, clampToView, keepReachable, refit, centerInView } from '../utils/geometry.js';
 import { pickNeighbour } from '../utils/spatialNav.js';
 import { acc, clearBadgeState } from '../utils/appHelpers.js';
 import { isSingleInstance, getMaxInstances } from '../config/manifests.js';
 import { ActionTypes as T } from './actions.js';
 import * as bsp from './layout/bsp.js';
+import { dock } from './layout/drop.js';
 import {
   ACTION as WA,
   readState,
@@ -29,6 +30,10 @@ export const DEFAULT_WORKSPACE_COUNT = 5;
 export const initialState = {
   windows: [],
   activeId: null,
+  /** Ids of hidden windows in the order they were hidden. */
+  minimizedOrder: [],
+  /** Direction the next tiled window splits in: 'v' | 'h' | null (automatic). */
+  splitPreference: null,
   /** Per-workspace BSP trees: { [workspaceIndex]: node|null } */
   layouts: {},
   workspaces: { current: 1, count: DEFAULT_WORKSPACE_COUNT },
@@ -36,7 +41,8 @@ export const initialState = {
   // would otherwise be a blank background.
   launcherOpen: true,
   tiles: { sizes: {}, editMode: false },
-  badges: { messages: 5, email: 3 },
+  // As many as the notification centre starts with unread for each.
+  badges: { messages: 2, email: 2 },
   /** Desktop preferences that are not themeing. */
   prefs: { focusFollowsMouse: true },
   animatingBadge: null,
@@ -77,6 +83,17 @@ function halfBounds(state, snapType) {
   }
 }
 
+/** Floating-window keyboard resize: pixels per press and the smallest size. */
+const RESIZE_STEP = 40;
+const MIN_W = 200;
+const MIN_H = 150;
+
+/** The rectangle a snap state implies, or null when the window owns its own. */
+function snappedBounds(state, win) {
+  if (win.sn === SN.QUAD) return qb(win.quad ?? 0, viewport(state));
+  return win.sn === SN.NONE ? null : halfBounds(state, win.sn);
+}
+
 /** Remember where a window was before it snapped, so it can be restored. */
 function withRestorePoint(win) {
   return win.sn === SN.NONE ? win.b : (win.prevB || win.b);
@@ -107,16 +124,63 @@ function step(win, action, extra = {}) {
   return { ...applyState(win, result), ...extra };
 }
 
+/** Whether a window holds a slot in the tree. A fullscreen one keeps its own. */
+const inTree = (w) => !w.floating && !w.m;
+
+// ---------- stacks ----------
+
+/*
+ * A stack lives on its leaf in the tree. A hidden window has no leaf, so it
+ * carries `stackGroup`: the stack it was hidden out of, in order.
+ */
+
+/** The stack a window is being hidden out of, including mates hidden before it. */
+function groupOf(state, win) {
+  const node = bsp.find(state.layouts[win.ws] || null, win.id);
+  const now = node ? bsp.members(node) : [win.id];
+  const earlier = state.windows
+    .filter((w) => w.m && w.stackGroup?.includes(win.id))
+    .flatMap((w) => w.stackGroup);
+  const group = [...new Set([...earlier, ...now])];
+  return group.length > 1 ? group : null;
+}
+
+/** Put a returning window back with its old stack; null if none of it is here. */
+function rejoin(tree, win) {
+  const group = win.stackGroup;
+  const mate = group?.find((id) => id !== win.id && bsp.has(tree, id));
+  if (!mate) return null;
+  // Its old place in the order, relative to whoever is still there.
+  const before = new Set(group.slice(0, group.indexOf(win.id)));
+  const at = bsp.members(bsp.find(tree, mate)).filter((id) => before.has(id)).length;
+  return bsp.stackOnto(tree, win.id, mate, at);
+}
+
+/** Drop a window from every hidden window's memory of its stack, and its own. */
+function forget(state, id) {
+  let changed = false;
+  const windows = state.windows.map((w) => {
+    if (!w.stackGroup?.includes(id)) return w;
+    changed = true;
+    const { stackGroup, ...rest } = w;
+    const group = w.id === id ? [] : stackGroup.filter((m) => m !== id);
+    return group.length > 1 ? { ...rest, stackGroup: group } : rest;
+  });
+  return changed ? { ...state, windows } : state;
+}
+
 /**
  * Recompute the tree for a workspace and write the resulting rectangles onto
  * its tiled windows. Floating windows keep whatever bounds they had.
+ *
+ * State identity is preserved when nothing moved.
  */
-function retile(state, workspace, { insertNextTo } = {}) {
-  const tiledIds = new Set(
-    state.windows.filter((w) => w.ws === workspace && isTiled(w)).map((w) => w.id)
-  );
+function retile(state, workspace, { insertNextTo, dir } = {}) {
+  const members = state.windows.filter((w) => w.ws === workspace && inTree(w));
+  const memberIds = new Set(members.map((w) => w.id));
+  const stored = state.layouts[workspace] || null;
 
-  let tree = bsp.prune(state.layouts[workspace] || null, tiledIds);
+  let tree = bsp.prune(stored, memberIds);
 
   /*
    * Anything tiled but missing from the tree (opened, restored, un-floated,
@@ -125,24 +189,53 @@ function retile(state, workspace, { insertNextTo } = {}) {
    * otherwise we fall back to whatever is focused now.
    */
   const preferred = insertNextTo ?? state.activeId;
-  for (const id of tiledIds) {
+  for (const id of memberIds) {
     if (!bsp.has(tree, id)) {
+      const back = rejoin(tree, members.find((w) => w.id === id));
+      if (back) {
+        tree = back;
+        continue;
+      }
       const rects = bsp.computeBounds(tree, tilingArea(state), windowGap(state));
-      const target = tiledIds.has(preferred) && preferred !== id ? preferred : null;
-      tree = bsp.insert(tree, id, target, rects);
+      const target = memberIds.has(preferred) && preferred !== id ? preferred : null;
+      tree = bsp.insert(tree, id, target, rects, dir);
     }
   }
 
-  const bounds = bsp.computeBounds(tree, tilingArea(state), windowGap(state));
-  const windows = state.windows.map((w) => {
-    if (w.ws !== workspace || !isTiled(w)) return w;
+  // A fullscreen window keeps its slot but the others share the area without it.
+  const placed = bsp.prune(tree, new Set(members.filter(isTiled).map((w) => w.id)));
+  const bounds = bsp.computeBounds(placed, tilingArea(state), windowGap(state));
+
+  let moved = false;
+  const windows = state.windows.map((original) => {
+    if (original.ws !== workspace) return original;
+    let w = original;
+    // Back in a slot: what it was hidden out of no longer matters.
+    if (w.stackGroup && inTree(w)) {
+      w = { ...w };
+      delete w.stackGroup;
+      moved = true;
+    }
+    if (!isTiled(w)) return w;
     const b = bounds.get(w.id);
     if (!b) return w;
     if (w.b && w.b.x === b.x && w.b.y === b.y && w.b.w === b.w && w.b.h === b.h) return w;
+    moved = true;
     return { ...w, b, sn: SN.NONE };
   });
 
-  return { ...state, windows, layouts: { ...state.layouts, [workspace]: tree } };
+  if (!moved && tree === stored) return state;
+  return {
+    ...state,
+    windows: moved ? windows : state.windows,
+    layouts: tree === stored ? state.layouts : { ...state.layouts, [workspace]: tree },
+  };
+}
+
+/** Replace a workspace's tree and lay it out; a no-op if the tree is unchanged. */
+function withTree(state, workspace, tree) {
+  if (tree === (state.layouts[workspace] || null)) return state;
+  return retile({ ...state, layouts: { ...state.layouts, [workspace]: tree } }, workspace);
 }
 
 /** Retile every workspace that holds windows — used on viewport resize. */
@@ -180,20 +273,108 @@ function mapWindow(state, id, updater) {
   return changed ? { ...state, windows } : state;
 }
 
-/** Raise a window above its peers. */
-function raise(state, id) {
-  const maxZ = state.windows.reduce((m, w) => Math.max(m, w.z), 999);
+/*
+ * Three layers, back to front: floating windows that have dropped behind the
+ * tiles (`behindTiles`), the tiles, then floating and fullscreen windows.
+ */
+const layer = (w) => {
+  if (w.sn === SN.FULL) return 2;
+  if (!w.floating) return 1;
+  return w.behindTiles ? 0 : 2;
+};
+
+/**
+ * Renumber stacking: by layer, then recency, with `topId` newest in its layer.
+ *
+ * Stacking is renumbered from 1000 each time, preserving order. Counting up
+ * from the previous maximum grew without bound, so after a few hundred focus
+ * changes windows climbed over the start screen (1400) and the taskbar (1500).
+ */
+function restack(state, topId) {
+  const recency = (w) => (w.id === topId ? Number.MAX_SAFE_INTEGER : w.z);
+  const order = [...state.windows].sort((a, b) => layer(a) - layer(b) || recency(a) - recency(b));
+  const rank = new Map(order.map((w, i) => [w.id, 1000 + i]));
+  if (state.windows.every((w) => w.z === rank.get(w.id))) return state;
   return {
     ...state,
-    windows: state.windows.map((w) => (w.id === id ? { ...w, z: maxZ + 1 } : w)),
+    windows: state.windows.map((w) => (w.z === rank.get(w.id) ? w : { ...w, z: rank.get(w.id) })),
   };
 }
+
+/** `behindTiles` removed from the windows `matches` picks; identity kept if none had it. */
+function unbury(state, matches) {
+  if (!state.windows.some((w) => w.behindTiles && matches(w))) return state;
+  return {
+    ...state,
+    windows: state.windows.map((w) => {
+      if (!w.behindTiles || !matches(w)) return w;
+      const rest = { ...w };
+      delete rest.behindTiles;
+      return rest;
+    }),
+  };
+}
+
+/** Raise a window above its peers, out from behind the tiles if it was there. */
+const raise = (state, id) => restack(unbury(state, (w) => w.id === id), id);
+
+/** Drop the floating windows of a workspace behind its tiles. */
+function sendFloatsBehind(state, ws) {
+  const drops = (w) => w.ws === ws && w.floating && !w.m && w.sn !== SN.FULL && !w.behindTiles;
+  if (!state.windows.some(drops)) return state;
+  return { ...state, windows: state.windows.map((w) => (drops(w) ? { ...w, behindTiles: true } : w)) };
+}
+
+/**
+ * Bring a window the user has gone to in front, with its layer: going to a
+ * tile puts the tiles over the floating windows, going to a floating window
+ * raises that one and leaves the rest where they are.
+ */
+function bringForward(state, id) {
+  const target = state.windows.find((w) => w.id === id);
+  if (!target) return state;
+  return raise(target.floating ? state : sendFloatsBehind(state, target.ws), id);
+}
+
+/** Only a floating window on show, on a workspace with tiles, can be behind them. */
+function dropStaleBehind(state) {
+  if (!state.windows.some((w) => w.behindTiles)) return state;
+  const tiled = new Set(state.windows.filter((w) => !w.floating && !w.m).map((w) => w.ws));
+  return unbury(state, (w) => !w.floating || w.m || w.sn === SN.FULL || !tiled.has(w.ws));
+}
+
+/** Take a window out of fullscreen. Returns it unchanged if it was not. */
+function leaveFullscreen(state, win) {
+  const stepped = step(win, WA.LEAVE_FULLSCREEN);
+  if (!stepped) return win;
+  if (!stepped.floating) return stepped;
+  // Snapped windows are re-derived: the screen may have changed since.
+  const b = snappedBounds(state, stepped)
+    // Back to where it was, over an edge or not.
+    ?? (win.prevB ? keepReachable(win.prevB, viewport(state)) : clampToView({ ...B0 }, viewport(state)));
+  return { ...stepped, b };
+}
+
+/** A window's children, grandchildren and so on. */
+function descendants(windows, id) {
+  const found = new Set();
+  // A child is always appended after its parent, so one pass is enough.
+  for (const w of windows) {
+    if (w.parentId === id || found.has(w.parentId)) found.add(w.id);
+  }
+  return found;
+}
+
+/** Is there anything to look at on this workspace? */
+const hasVisibleWindows = (windows, ws) => windows.some((w) => w.ws === ws && !w.m);
 
 /**
  * After any change to the window set, make sure the active window is one that
  * is actually visible on the current workspace.
+ *
+ * `successor` is the window taking over the departed one's stack slot, if any.
  */
-function reconcileActive(state) {
+function reconcileActive(state, successor = null) {
   const visible = state.windows.filter(
     (w) => !w.m && w.ws === state.workspaces.current
   );
@@ -201,13 +382,132 @@ function reconcileActive(state) {
     return state.activeId === null ? state : { ...state, activeId: null };
   }
   if (visible.some((w) => w.id === state.activeId)) return state;
-  const top = visible.reduce((hi, w) => (w.z > hi.z ? w : hi));
-  return { ...state, activeId: top.id };
+  const behind = new Set(bsp.buried(state.layouts[state.workspaces.current] || null));
+  const showing = visible.filter((w) => !behind.has(w.id));
+  const next = visible.find((w) => w.id === successor)
+    ?? (showing.length ? showing : visible).reduce((hi, w) => (w.z > hi.z ? w : hi));
+  return { ...state, activeId: next.id };
+}
+
+// ---------- rules that hold after every action ----------
+
+/** Child windows hide, show and change workspace with their parent. */
+function followParents(prev, next) {
+  if (!next.windows.some((w) => w.parentId)) return next;
+  const before = new Map(prev.windows.map((w) => [w.id, w]));
+  const now = new Map(next.windows.map((w) => [w.id, w]));
+  const touched = new Set();
+
+  const windows = next.windows.map((w, i) => {
+    const parent = now.get(w.parentId);
+    const was = before.get(w.parentId);
+    if (!parent || !was) return w;
+    let child = w;
+    if (parent.ws !== was.ws && child.ws !== parent.ws) child = { ...child, ws: parent.ws };
+    if (parent.m && !was.m && !child.m) {
+      child = step(child, WA.MINIMIZE, { hiddenWithParent: true }) || child;
+    } else if (!parent.m && was.m && child.m && child.hiddenWithParent) {
+      // Comes back above its parent; restack() renumbers it.
+      child = step(child, WA.RESTORE, { hiddenWithParent: false, z: 1e9 + i }) || child;
+    }
+    if (child !== w) {
+      touched.add(w.ws).add(child.ws);
+      now.set(w.id, child);
+    }
+    return child;
+  });
+
+  if (touched.size === 0) return next;
+  let result = { ...next, windows };
+  for (const ws of touched) result = retile(result, ws);
+  return reconcileActive(result);
+}
+
+/** The focused window is never left hidden beneath a fullscreen one. */
+function uncover(state) {
+  const active = state.windows.find((w) => w.id === state.activeId);
+  if (!active || active.m || active.sn === SN.FULL) return state;
+  const covers = state.windows.filter(
+    (w) => w.ws === active.ws && !w.m && w.sn === SN.FULL
+  );
+  if (covers.length === 0) return state;
+  // A floating window only has to be on top; a tiled one needs the cover gone.
+  if (active.floating) {
+    return covers.some((w) => w.z > active.z) ? raise(state, active.id) : state;
+  }
+  const ids = new Set(covers.map((w) => w.id));
+  const windows = state.windows.map((w) => (ids.has(w.id) ? leaveFullscreen(state, w) : w));
+  return retile({ ...state, windows }, active.ws);
+}
+
+/** Keep minimizedOrder matching what is actually hidden. */
+function trackMinimized(state) {
+  const hidden = new Set(state.windows.filter((w) => w.m).map((w) => w.id));
+  const kept = state.minimizedOrder.filter((id) => hidden.has(id));
+  for (const id of kept) hidden.delete(id);
+  if (kept.length === state.minimizedOrder.length && hidden.size === 0) return state;
+  return { ...state, minimizedOrder: [...kept, ...hidden] };
+}
+
+/** Floating a window, or sending it elsewhere, takes it out of its stack for good. */
+function forgetDeparted(prev, next) {
+  if (!next.windows.some((w) => w.stackGroup)) return next;
+  // Shrinking the workspace count moves whole stacks; that is not leaving one.
+  const shrunk = prev.workspaces.count !== next.workspaces.count;
+  const before = new Map(prev.windows.map((w) => [w.id, w]));
+  return next.windows.reduce((state, w) => {
+    const was = before.get(w.id);
+    const left = was && ((w.floating && !was.floating) || (!shrunk && w.ws !== was.ws));
+    return left ? forget(state, w.id) : state;
+  }, next);
+}
+
+/**
+ * A stack shows the window covering the screen and, above all, the focused one,
+ * so focusing a buried window from anywhere brings it to the top.
+ */
+function surface(state) {
+  let { layouts } = state;
+  for (const [ws, stored] of Object.entries(state.layouts)) {
+    let tree = stored;
+    for (const w of state.windows) {
+      if (w.sn === SN.FULL && !w.m && w.ws === Number(ws)) tree = bsp.show(tree, w.id);
+    }
+    if (state.activeId) tree = bsp.show(tree, state.activeId);
+    if (tree !== stored) layouts = { ...layouts, [ws]: tree };
+  }
+  return layouts === state.layouts ? state : { ...state, layouts };
+}
+
+function settle(prev, next) {
+  if (next === prev) return next;
+  const windowsChanged = next.windows !== prev.windows;
+  const wsChanged = next.workspaces.current !== prev.workspaces.current;
+
+  let state = windowsChanged ? followParents(prev, next) : next;
+  if (windowsChanged) state = forgetDeparted(prev, state);
+  if (windowsChanged || wsChanged || state.activeId !== prev.activeId) state = uncover(state);
+  state = surface(state);
+  if (state.windows !== prev.windows) state = trackMinimized(restack(dropStaleBehind(state)));
+
+  // Changing what is on screen must never leave a blank one.
+  if (
+    (windowsChanged || wsChanged) &&
+    !state.launcherOpen &&
+    !hasVisibleWindows(state.windows, state.workspaces.current)
+  ) {
+    state = { ...state, launcherOpen: true };
+  }
+  return state;
 }
 
 // ---------- reducer ----------
 
 export function reducer(state, action) {
+  return settle(state, apply(state, action));
+}
+
+function apply(state, action) {
   switch (action.type) {
     // ---------- open ----------
     case T.WINDOW_OPEN: {
@@ -236,14 +536,13 @@ export function reducer(state, action) {
           activeId: existing.id,
           launcherOpen: false,
         };
-        return reconcileActive(raise(retile(followed, existing.ws), existing.id));
+        return reconcileActive(bringForward(retile(followed, existing.ws), existing.id));
       }
 
       if (onThisApp.length >= getMaxInstances(app.id)) return state;
 
       const id = action.id;
       const workspace = state.workspaces.current;
-      const onWorkspace = state.windows.filter((w) => w.ws === workspace).length;
 
       const win = {
         id,
@@ -263,7 +562,6 @@ export function reducer(state, action) {
         tilePosition: init?.tilePosition,
         instanceCount: onThisApp.length + 1,
       };
-      void onWorkspace;
 
       /*
        * Split the pane that was focused when the window opened.
@@ -281,10 +579,16 @@ export function reducer(state, action) {
         windows: [...state.windows, win],
         launcherOpen: false,
         badges: clearBadgeState(state.badges, app.id),
+        splitPreference: null,
       };
 
-      const tiled = retile(withWindow, workspace, { insertNextTo: splitTarget });
-      return reconcileActive(raise({ ...tiled, activeId: id }, id));
+      const tiled = retile(withWindow, workspace, {
+        insertNextTo: splitTarget,
+        dir: state.splitPreference,
+      });
+      // A window opened only to be floated must not disturb the other floaters.
+      const show = action.keepLayers ? raise : bringForward;
+      return reconcileActive(show({ ...tiled, activeId: id }, id));
     }
 
     // ---------- open a child window (About) ----------
@@ -303,12 +607,12 @@ export function reducer(state, action) {
         t: title,
         icon: app.icon,
         ax: 'bg-slate-700',
-        b: {
+        b: clampToView({
           x: parent.b.x + (parent.b.w - width) / 2,
           y: parent.b.y + (parent.b.h - height) / 2,
           w: width,
           h: height,
-        },
+        }, viewport(state)),
         sn: SN.NONE,
         z: parent.z + 1,
         m: false,
@@ -328,26 +632,39 @@ export function reducer(state, action) {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target) return state;
       // A window's children go with it.
-      const windows = state.windows.filter(
-        (w) => w.id !== action.id && w.parentId !== action.id
-      );
-      // Closing the last window on a workspace falls back to the start screen
-      // rather than leaving an empty background with no way in.
-      const emptyNow = !windows.some((w) => w.ws === state.workspaces.current);
-      const closed = reconcileActive({
+      const gone = descendants(state.windows, action.id).add(action.id);
+      const windows = state.windows.filter((w) => !gone.has(w.id));
+      // Closing the last visible window falls back to the start screen rather
+      // than leaving an empty background with no way in.
+      const emptyNow = !hasVisibleWindows(windows, state.workspaces.current);
+      let next = reconcileActive({
         ...state,
         windows,
         launcherOpen: state.launcherOpen || emptyNow,
-      });
-      // The sibling of the closed window reclaims its space.
-      return retile(closed, target.ws);
+      }, bsp.heir(state.layouts[target.ws] || null, action.id));
+      // The sibling of a closed window reclaims its space.
+      for (const ws of new Set(state.windows.filter((w) => gone.has(w.id)).map((w) => w.ws))) {
+        next = retile(next, ws);
+      }
+      return next;
     }
 
     // ---------- focus ----------
     case T.WINDOW_FOCUS: {
-      if (!action.id) return { ...state, activeId: null };
+      if (!action.id) return state.activeId === null ? state : { ...state, activeId: null };
       const target = state.windows.find((w) => w.id === action.id);
       if (!target) return state;
+
+      /*
+       * `keepLayers` is focus moving without anything coming forward: the
+       * pointer passing over, or a tile's own controls. A floater behind the
+       * tiles is out of sight, so it cannot be focused that way, and a
+       * fullscreen window is not lifted over the floaters above it.
+       */
+      if (action.keepLayers && target.behindTiles) return state;
+      const show = !action.keepLayers
+        ? bringForward
+        : target.sn === SN.FULL ? (s) => s : restack;
 
       // Focusing a window on another workspace follows it there.
       const base =
@@ -364,47 +681,76 @@ export function reducer(state, action) {
        * working in", which a hidden window cannot be — so it comes back, and
        * the layout takes it in again.
        */
-      if (!target.m) return raise({ ...base, activeId: action.id }, action.id);
+      if (!target.m) return show({ ...base, activeId: action.id }, action.id);
 
       const restored = step(target, WA.RESTORE);
-      if (!restored) return raise({ ...base, activeId: action.id }, action.id);
+      if (!restored) return show({ ...base, activeId: action.id }, action.id);
       const shown = mapWindow(base, action.id, () => restored);
-      return retile(raise({ ...shown, activeId: action.id }, action.id), target.ws);
+      return retile(show({ ...shown, activeId: action.id }, action.id), target.ws);
+    }
+
+    /*
+     * Bring every floating window on this workspace back in front of the tiles,
+     * oldest first so they keep their order. The keyboard goes to the top one:
+     * the focused one if it is already floating.
+     */
+    case T.WINDOW_RAISE_FLOATING: {
+      const last = (w) => (w.id === state.activeId ? Number.MAX_SAFE_INTEGER : w.z);
+      const floats = state.windows
+        .filter((w) => w.ws === state.workspaces.current && w.floating && !w.m && w.sn !== SN.FULL)
+        .sort((a, b) => last(a) - last(b));
+      if (floats.length === 0) return state;
+      const next = floats.reduce((s, w) => raise(s, w.id), state);
+      const top = floats[floats.length - 1].id;
+      // Raising one at a time can end where it began; that is no change.
+      const unchanged = state.activeId === top
+        && next.windows.every((w, i) => w.z === state.windows[i].z
+          && w.behindTiles === state.windows[i].behindTiles);
+      return unchanged ? state : { ...next, activeId: top };
     }
 
     // ---------- display state ----------
     case T.WINDOW_MINIMIZE: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target) return state;
-      const next = mapWindow(state, action.id, (w) => step(w, WA.MINIMIZE) || w);
+      // Already hidden: a repeat request changes nothing, and says nothing.
+      if (!step(target, WA.MINIMIZE)) return state;
+      const next = mapWindow(state, action.id, (w) => {
+        const hidden = step(w, WA.MINIMIZE);
+        if (!hidden) return w;
+        const stackGroup = groupOf(state, w);
+        return stackGroup ? { ...hidden, stackGroup } : hidden;
+      });
       // A minimized window releases its share of the tiling area.
-      return retile(reconcileActive(next), target.ws);
+      // (settle() opens the launcher if nothing is left to look at.)
+      const successor = bsp.heir(state.layouts[target.ws] || null, action.id);
+      return retile(reconcileActive(next, successor), target.ws);
     }
 
     case T.WINDOW_RESTORE: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target) return state;
       // Restore is also the "unhide" path, so it accepts a window that is not
-      // minimized and simply focuses it.
+      // minimized and simply focuses it — following it to its workspace.
       const next = mapWindow(state, action.id, (w) => step(w, WA.RESTORE) || w);
-      return retile(
-        reconcileActive(raise({ ...next, activeId: action.id }, action.id)),
-        target.ws
-      );
+      const followed = {
+        ...next,
+        workspaces: { ...next.workspaces, current: target.ws },
+        activeId: action.id,
+        launcherOpen: false,
+      };
+      return retile(bringForward(followed, action.id), target.ws);
     }
 
     /** Bring back the most recently minimized window on the current workspace. */
     case T.WINDOW_RESTORE_LAST: {
-      const candidates = state.windows.filter(
-        (w) => w.m && w.ws === state.workspaces.current
-      );
-      if (candidates.length === 0) return state;
-      const target = candidates[candidates.length - 1];
-      const next = mapWindow(state, target.id, (w) => step(w, WA.RESTORE) || w);
-      return retile(
-        reconcileActive(raise({ ...next, activeId: target.id }, target.id)),
-        target.ws
-      );
+      const hidden = state.minimizedOrder
+        .map((id) => state.windows.find((w) => w.id === id))
+        .filter((w) => w && w.ws === state.workspaces.current)
+        // A child hidden along with its parent comes back with its parent.
+        .filter((w) => !state.windows.some((p) => p.id === w.parentId && p.m));
+      if (hidden.length === 0) return state;
+      return apply(state, { type: T.WINDOW_RESTORE, id: hidden[hidden.length - 1].id });
     }
 
     // ---------- tiling <-> floating ----------
@@ -443,37 +789,26 @@ export function reducer(state, action) {
      * a refusal (already fullscreen, minimized) leaves the state alone instead
      * of writing a contradiction.
      */
-    case T.WINDOW_MAXIMIZE: {
-      const target = state.windows.find((w) => w.id === action.id);
-      if (!target) return state;
-      const stepped = step(target, WA.FULLSCREEN, { prevB: target.b, b: fullBounds(state) });
-      if (!stepped) return state;
-      const next = mapWindow(state, action.id, () => ({ ...stepped, prevSN: target.sn }));
-      return retile(reconcileActive(next), target.ws);
-    }
-
-    case T.WINDOW_UNMAXIMIZE: {
-      const target = state.windows.find((w) => w.id === action.id);
-      if (!target) return state;
-      const stepped = step(target, WA.LEAVE_FULLSCREEN, {
-        b: target.floating ? (target.prevB ?? { ...B0 }) : target.b,
-      });
-      if (!stepped) return state;
-      return retile(mapWindow(state, action.id, () => stepped), target.ws);
-    }
-
+    case T.WINDOW_MAXIMIZE:
+    case T.WINDOW_UNMAXIMIZE:
     case T.WINDOW_TOGGLE_MAXIMIZE: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target) return state;
-      const goingFull = target.sn !== SN.FULL;
-      const stepped = step(target, WA.TOGGLE_FULLSCREEN, goingFull
-        ? { prevB: target.b, prevSN: target.sn, b: fullBounds(state) }
-        : { b: target.floating ? (target.prevB ?? { ...B0 }) : target.b });
+      const goingFull = action.type === T.WINDOW_TOGGLE_MAXIMIZE
+        ? target.sn !== SN.FULL
+        : action.type === T.WINDOW_MAXIMIZE;
+
+      const stepped = goingFull
+        ? step(target, WA.FULLSCREEN, { prevB: target.b, prevSN: target.sn, b: fullBounds(state) })
+        : target.sn === SN.FULL && leaveFullscreen(state, target);
       if (!stepped) return state;
-      return retile(
-        reconcileActive(raise({ ...mapWindow(state, action.id, () => stepped), activeId: action.id }, action.id)),
-        target.ws
-      );
+
+      let next = mapWindow(state, action.id, () => stepped);
+      // A window filling the screen is the one being worked in.
+      if (goingFull && target.ws === state.workspaces.current) {
+        next = raise({ ...next, activeId: action.id }, action.id);
+      }
+      return retile(reconcileActive(next), target.ws);
     }
 
     // ---------- snapping ----------
@@ -523,8 +858,11 @@ export function reducer(state, action) {
      * selection -- both call pickNeighbour().
      */
     case T.WINDOW_FOCUS_DIRECTION: {
+      // A stack is one pane: only the window it shows is a neighbour. Nor is a
+      // floater behind the tiles one; it is not on screen to be pointed at.
+      const behind = new Set(bsp.buried(state.layouts[state.workspaces.current] || null));
       const here = state.windows.filter(
-        (w) => w.ws === state.workspaces.current && !w.m
+        (w) => w.ws === state.workspaces.current && !w.m && !behind.has(w.id) && !w.behindTiles
       );
       if (here.length < 2 || !state.activeId) return state;
       const next = pickNeighbour(
@@ -533,7 +871,7 @@ export function reducer(state, action) {
         action.direction
       );
       if (!next || next === state.activeId) return state;
-      return reconcileActive(raise({ ...state, activeId: next }, next));
+      return reconcileActive(bringForward({ ...state, activeId: next }, next));
     }
 
     /*
@@ -544,8 +882,9 @@ export function reducer(state, action) {
     case T.WINDOW_MOVE_DIRECTION: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target || !isTiled(target)) return state;
+      const behind = new Set(bsp.buried(state.layouts[target.ws] || null));
       const here = state.windows.filter(
-        (w) => w.ws === target.ws && isTiled(w)
+        (w) => w.ws === target.ws && isTiled(w) && !behind.has(w.id)
       );
       if (here.length < 2) return state;
       const partner = pickNeighbour(
@@ -562,6 +901,24 @@ export function reducer(state, action) {
     }
 
     /*
+     * A tiled window dragged to one side of another. The drag preview runs this
+     * same case on a throwaway copy of the state, so keep it pure.
+     */
+    case T.WINDOW_DOCK: {
+      const source = state.windows.find((w) => w.id === action.id);
+      const target = state.windows.find((w) => w.id === action.targetId);
+      if (!source || !target || source.ws !== target.ws) return state;
+      if (!isTiled(source) || !isTiled(target)) return state;
+      const tree = state.layouts[source.ws] || null;
+      const docked = dock(tree, source.id, target.id, action.side);
+      if (docked === tree) return state;
+      // Placed by hand, so no longer part of any stack it came out of.
+      const placed = withTree(forget(state, source.id), source.ws, docked);
+      if (source.ws !== state.workspaces.current) return placed;
+      return raise({ ...placed, activeId: source.id }, source.id);
+    }
+
+    /*
      * The environment the layout is measured against. The shell dispatches
      * this on boot, on resize and when the theme's window gap changes.
      */
@@ -573,7 +930,72 @@ export function reducer(state, action) {
         viewport.h === state.env.viewport.h &&
         gap === state.env.gap
       ) return state;
-      return retileAll({ ...state, env: { viewport, gap } });
+      const next = { ...state, env: { viewport, gap } };
+      if (viewport.w === state.env.viewport.w && viewport.h === state.env.viewport.h) {
+        return retileAll(next);
+      }
+      // retile() only places tiled windows; the rest are brought along here.
+      const move = (b) => refit(b, b, state.env.viewport, viewport);
+      const windows = state.windows.map((w) => {
+        if (!w.floating) return w.sn === SN.FULL ? { ...w, b: fullBounds(next) } : w;
+        // Where it will go back to follows the same rule as where it is.
+        const back = w.prevB ? { prevB: move(w.prevB) } : null;
+        const b = w.sn === SN.FULL ? fullBounds(next) : snappedBounds(next, w) ?? move(w.b);
+        return { ...w, ...back, b };
+      });
+      return retileAll({ ...next, windows });
+    }
+
+    case T.WINDOW_RESIZE_FLOATING: {
+      const target = state.windows.find((w) => w.id === action.id);
+      if (!target || target.sn === SN.FULL || !step(target, WA.RESIZE)) return state;
+      const { b } = target;
+      let { w, h } = b;
+      switch (action.direction) {
+        case 'right': w += RESIZE_STEP; break;
+        case 'left': w = Math.max(Math.min(MIN_W, w), w - RESIZE_STEP); break;
+        case 'down': h += RESIZE_STEP; break;
+        case 'up': h = Math.max(Math.min(MIN_H, h), h - RESIZE_STEP); break;
+        default: return state;
+      }
+      const view = viewport(state);
+      // Never grown past the size of the screen, though one already bigger is not cut down.
+      const size = {
+        w: Math.min(Math.max(MIN_W, w), Math.max(view.w, b.w)),
+        h: Math.min(Math.max(MIN_H, h), Math.max(view.h - TB, b.h)),
+      };
+      const bounds = refit({ x: b.x, y: b.y, ...size }, b, view, view);
+      if (bounds.x === b.x && bounds.y === b.y && bounds.w === b.w && bounds.h === b.h) return state;
+      return mapWindow(state, action.id, (win) => ({ ...win, b: bounds, sn: SN.NONE }));
+    }
+
+    // ---------- tiling layout ----------
+    case T.LAYOUT_TOGGLE_SPLIT: {
+      const target = state.windows.find((w) => w.id === action.id);
+      if (!target || !isTiled(target)) return state;
+      return withTree(state, target.ws, bsp.toggleDir(state.layouts[target.ws] || null, action.id));
+    }
+
+    case T.LAYOUT_ROTATE:
+    case T.LAYOUT_EQUALIZE: {
+      const ws = state.workspaces.current;
+      const change = action.type === T.LAYOUT_ROTATE ? bsp.rotate : bsp.equalize;
+      return withTree(state, ws, change(state.layouts[ws] || null));
+    }
+
+    case T.LAYOUT_SET_RATIO: {
+      const { workspace, path, ratio } = action;
+      if (typeof path !== 'string' || !Number.isFinite(ratio)) return state;
+      return withTree(state, workspace, bsp.setRatio(state.layouts[workspace] || null, path, ratio));
+    }
+
+    case T.LAYOUT_SET_PREFERENCE: {
+      const preference = action.preference === 'v' || action.preference === 'h'
+        ? action.preference
+        : null;
+      return preference === state.splitPreference
+        ? state
+        : { ...state, splitPreference: preference };
     }
 
     case T.RESIZE_MODE_SET:
@@ -590,6 +1012,7 @@ export function reducer(state, action) {
         prevB: withRestorePoint(w),
         prevSN: w.sn,
         sn: SN.QUAD,
+        quad: action.quadIndex,
         b: qb(action.quadIndex, viewport(state)),
         floating: true,
       }));
@@ -613,12 +1036,13 @@ export function reducer(state, action) {
        * think it was. Snapping is different: it is a hand gesture, so it floats
        * the window first and the machine agrees that it may.
        */
-      if (!snapped && isTiled(target)) return state;
+      if (!snapped && !target.floating) return state;
 
       const next = mapWindow(state, action.id, (w) =>
         snapped
           ? { ...w, prevB: withRestorePoint(w), prevSN: w.sn, sn: SN.NONE, b: bounds, floating: true }
-          : { ...w, b: bounds }
+          // Resized by hand: no longer a snap to be re-derived later.
+          : { ...w, b: bounds, sn: w.sn === SN.FULL ? w.sn : SN.NONE }
       );
       return snapped
         ? retile(reconcileActive(raise({ ...next, activeId: action.id }, action.id)), target.ws)
@@ -638,15 +1062,37 @@ export function reducer(state, action) {
       );
     }
 
+    /* The way back for a window put where it cannot easily be dragged from. */
+    case T.WINDOW_CENTER: {
+      const target = state.windows.find((w) => w.id === action.id);
+      // The layout places tiles, and a maximized window already fills the screen.
+      if (!target || !target.floating || target.sn === SN.FULL) return state;
+      const b = centerInView(target.b, viewport(state));
+      const moved = mapWindow(state, action.id, (w) => ({ ...w, b, sn: SN.NONE }));
+      // Focusing unhides it, follows it to its workspace and raises it.
+      const shown = apply(moved, { type: T.WINDOW_FOCUS, id: action.id });
+      return apply(shown, { type: T.LAUNCHER_CLOSE });
+    }
+
     // ---------- workspaces ----------
     case T.WORKSPACE_SWITCH: {
       const { count } = state.workspaces;
       const target = Math.min(Math.max(1, action.workspace), count);
-      if (target === state.workspaces.current) return state;
+      const occupied = hasVisibleWindows(state.windows, target);
+      // Picking the workspace you are already on means "back to my windows".
+      if (target === state.workspaces.current) {
+        return state.launcherOpen && occupied
+          ? { ...state, launcherOpen: false, tiles: { ...state.tiles, editMode: false } }
+          : !state.launcherOpen && !occupied
+            ? { ...state, launcherOpen: true }
+            : state;
+      }
+      // An empty workspace shows the start screen rather than a blank void.
       return reconcileActive({
         ...state,
         workspaces: { ...state.workspaces, current: target },
-        launcherOpen: false,
+        launcherOpen: !occupied,
+        tiles: occupied ? { ...state.tiles, editMode: false } : state.tiles,
       });
     }
 
@@ -664,14 +1110,22 @@ export function reducer(state, action) {
        * there.
        */
       const layouts = {};
+      const orphaned = [];
       for (const [ws, tree] of Object.entries(state.layouts)) {
         if (Number(ws) <= count) layouts[ws] = tree;
+        else orphaned.push(...bsp.leaves(tree).filter((l) => l.stack));
       }
 
       const moved = reconcileActive({ ...state, windows, layouts, workspaces: { current, count } });
       const touched = new Set(moved.windows.map((w) => w.ws));
       let next = moved;
       for (const ws of touched) next = retile(next, ws);
+      // Stacks from the removed workspaces are put back together where they land.
+      for (const { id, stack } of orphaned) {
+        let tree = next.layouts[count];
+        for (const member of stack.slice(1)) tree = bsp.stackOnto(tree, member, stack[0]);
+        next = withTree(next, count, bsp.show(tree, id));
+      }
       return next;
     }
 
@@ -679,8 +1133,9 @@ export function reducer(state, action) {
       const { count } = state.workspaces;
       const target = Math.min(Math.max(1, action.workspace), count);
       const origin = state.windows.find((w) => w.id === action.id);
+      // Moving to where it already is must not cost the window its slot.
+      if (!origin || origin.ws === target) return state;
       const moved = mapWindow(state, action.id, (w) => ({ ...w, ws: target }));
-      if (moved === state || !origin) return state;
 
       // The window leaves the old workspace's tree and joins the new one's.
       const withLayouts = {
@@ -691,13 +1146,61 @@ export function reducer(state, action) {
         },
       };
 
-      const placed = retile(retile(withLayouts, origin.ws), target);
+      // A window sent somewhere arrives in front, not lost behind the tiles there.
+      const placed = unbury(retile(retile(withLayouts, origin.ws), target), (w) => w.id === action.id);
 
+      const next = action.follow
+        ? bringForward({
+          ...placed,
+          workspaces: { ...placed.workspaces, current: target },
+          activeId: action.id,
+          launcherOpen: origin.m && placed.launcherOpen,
+        }, action.id)
+        : placed;
+      // Sending away the last visible window must not leave a blank screen.
+      const emptied = !hasVisibleWindows(next.windows, next.workspaces.current);
       return reconcileActive(
-        action.follow
-          ? { ...placed, workspaces: { ...placed.workspaces, current: target }, activeId: action.id }
-          : placed
+        emptied ? { ...next, launcherOpen: true } : next,
+        bsp.heir(state.layouts[origin.ws] || null, action.id),
       );
+    }
+
+    // ---------- stacks ----------
+    case T.WINDOW_STACK: {
+      const source = state.windows.find((w) => w.id === action.id);
+      const target = state.windows.find((w) => w.id === action.targetId);
+      if (!source || !target || source.ws !== target.ws) return state;
+      if (!isTiled(source) || !isTiled(target)) return state;
+      const tree = state.layouts[source.ws] || null;
+      const stacked = bsp.stackOnto(tree, source.id, target.id);
+      if (stacked === tree) return state;
+      // Dropped by hand into a new slot, so no longer part of its old stack.
+      const merged = withTree(forget(state, source.id), source.ws, stacked);
+      if (source.ws !== state.workspaces.current) return merged;
+      return raise({ ...merged, activeId: source.id }, source.id);
+    }
+
+    case T.WINDOW_UNSTACK: {
+      const target = state.windows.find((w) => w.id === action.id);
+      if (!target || !isTiled(target)) return state;
+      const tree = state.layouts[target.ws] || null;
+      // Split the slot along its longer axis, as opening a window does.
+      const apart = bsp.unstack(tree, target.id, target.b.w >= target.b.h ? 'v' : 'h');
+      if (apart === tree) return state;
+      const next = withTree(forget(state, target.id), target.ws, apart);
+      if (target.ws !== state.workspaces.current) return next;
+      return raise({ ...next, activeId: target.id }, target.id);
+    }
+
+    case T.WINDOW_STACK_CYCLE: {
+      const target = state.windows.find((w) => w.id === action.id);
+      if (!target) return state;
+      const node = bsp.find(state.layouts[target.ws] || null, target.id);
+      if (!node?.stack) return state;
+      const count = node.stack.length;
+      const index = node.stack.indexOf(node.id) + (action.step ?? 1);
+      const id = node.stack[((index % count) + count) % count];
+      return apply(state, { type: T.WINDOW_FOCUS, id });
     }
 
     // ---------- launcher ----------
@@ -706,7 +1209,9 @@ export function reducer(state, action) {
     case T.LAUNCHER_CLOSE:
       return state.launcherOpen ? { ...state, launcherOpen: false, tiles: { ...state.tiles, editMode: false } } : state;
     case T.LAUNCHER_TOGGLE:
-      return { ...state, launcherOpen: !state.launcherOpen };
+      return state.launcherOpen
+        ? { ...state, launcherOpen: false, tiles: { ...state.tiles, editMode: false } }
+        : { ...state, launcherOpen: true };
 
     // ---------- tiles ----------
     case T.TILE_SET_SIZE:

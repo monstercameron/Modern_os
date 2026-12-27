@@ -3,17 +3,22 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   X, Bell, BellOff, Check, ChevronDown, Settings2,
   Mail, MessageSquare, Calendar, Music, Download, ShieldAlert, Info,
-  Wifi, WifiOff, Bluetooth, Volume2, VolumeX, Sun, Moon, Battery,
+  Wifi, WifiOff, Bluetooth, Volume2, VolumeX, Sun, Moon, Battery, Trash2,
 } from 'lucide-react';
 import { useSettings } from '../hooks/useSettings.jsx';
 import { useTheme } from '../ThemeContext.jsx';
 import { useMotion } from '../hooks/useMotion.js';
 import { useInertWhenClosed } from '../hooks/useInertWhenClosed.js';
-import { wrapTab, focusablesIn } from '../utils/focus.js';
-import keymap, { SCOPES } from '../services/keymap.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { focusablesIn } from '../utils/focus.js';
 import MediaControls from './MediaControls.jsx';
+import { WindowControlButton, WindowHeaderBar } from './WindowControls.jsx';
 import eventBus from '../utils/eventBus.js';
 import { TB } from '../utils/constants.js';
+import { APPS } from '../config/apps.js';
+import { MAX_HISTORY, appIdFor, goToApp, nextNotificationId, useBadgeSync } from '../features/notifications/notifications.js';
+import { useDemoNotifications } from '../features/notifications/demo.js';
+import { NotificationToast } from '../features/notifications/NotificationToast.jsx';
 
 /**
  * The notification centre.
@@ -38,7 +43,8 @@ const APP_ICONS = {
   Downloads: Download,
   Security: ShieldAlert,
 };
-const iconFor = (app) => APP_ICONS[app] || Info;
+const iconFor = (app) => APP_ICONS[app]
+  || APPS.find((a) => a.id === appIdFor({ app }))?.icon || Info;
 
 /** "2m", "3h", "yesterday" — short enough to sit beside a title. */
 function relativeTime(at, now) {
@@ -52,16 +58,18 @@ function relativeTime(at, now) {
   return days === 1 ? 'yesterday' : `${days}d`;
 }
 
+/** The unread ones match the starting badges and what Mail and Messages hold. */
 const seed = () => {
   const now = Date.now();
   const min = 60 * 1000;
   return [
-    { id: 1, app: 'Email', title: 'New message from Sarah', message: 'Re: Project Update — please review the latest changes before Thursday.', at: now - 2 * min, unread: true },
-    { id: 2, app: 'Messages', title: 'Team standup', message: 'Alex: “Let’s sync at 3pm”', at: now - 15 * min, unread: true },
-    { id: 3, app: 'Messages', title: 'Priya', message: 'Sent you the layout notes.', at: now - 22 * min, unread: true },
-    { id: 4, app: 'Calendar', title: 'Team meeting', message: 'Starts in 30 minutes · Room 2', at: now - 30 * min, unread: false },
-    { id: 5, app: 'Downloads', title: 'modern-os-0.4.tar.gz', message: 'Finished · 48.2 MB', at: now - 95 * min, unread: false },
-    { id: 6, app: 'Music', title: 'Now playing', message: 'Summer Vibes — Artist Name', at: now - 3 * 60 * min, unread: false },
+    { id: 1, app: 'Email', title: 'Sarah Johnson', message: 'Re: Tiling layout review — the dwindle split feels right at three windows.', at: now - 2 * min, unread: true },
+    { id: 2, app: 'Messages', title: 'Alex Rivera', message: 'Let\u2019s sync up at 3pm about the roadmap', at: now - 15 * min, unread: true },
+    { id: 3, app: 'Email', title: 'Mike Chen', message: 'Event bus subscriber audit', at: now - 18 * min, unread: true },
+    { id: 4, app: 'Messages', title: 'Sarah Johnson', message: 'Good. See you at the review.', at: now - 22 * min, unread: true },
+    { id: 5, app: 'Calendar', title: 'Layout review', message: 'Starts in 30 minutes · Room 2', at: now - 30 * min, unread: false },
+    { id: 6, app: 'Downloads', title: 'modern-os-0.4.tar.gz', message: 'Finished · 48.2 MB', at: now - 95 * min, unread: false },
+    { id: 7, app: 'Music', title: 'New in your library', message: 'Summer Vibes — Neon Lights', at: now - 3 * 60 * min, unread: false },
   ];
 };
 
@@ -72,58 +80,28 @@ export function NotificationCenter({ isOpen, onClose }) {
   const [now, setNow] = useState(() => Date.now());
   const rootRef = useRef(null);
 
+  // The demo feed and its pop-up live here: the panel is always mounted.
+  const { settings, updateSetting } = useSettings();
+  const paused = Boolean(settings.notifications.demoPaused);
+  const silenced = settings.notifications.doNotDisturb || !settings.notifications.enabled;
+  useDemoNotifications(paused || !settings.notifications.enabled);
+  useBadgeSync(notifications, setNotifications);
+
   // Closed, but still on screen for a moment: keep it out of the tab order.
   useInertWhenClosed(rootRef, isOpen);
 
   /*
-   * A dialog that opens without taking focus leaves the keyboard behind in
-   * whatever window was underneath, so the first Tab goes somewhere the user
-   * is not looking. Focus moves in on open and goes back to whatever opened it
-   * on close — the taskbar button — rather than being dropped on the body.
+   * A dialog: focus moves in on open and back to the taskbar button on close,
+   * Tab wraps rather than walking out behind the scrim, and Escape closes it
+   * through the keymap, ahead of anything the desktop binds.
    */
-  const returnFocusTo = useRef(null);
-  useEffect(() => {
-    if (isOpen) {
-      returnFocusTo.current = document.activeElement;
-      // The effect runs after the commit, so the panel is already in the DOM.
-      // Deferring to a frame would hand focus over only once the tab is
-      // visible, which is exactly when it is too late to matter.
-      const root = rootRef.current;
-      if (root && !root.contains(document.activeElement)) {
-        (focusablesIn(root)[0] || root).focus({ preventScroll: true });
-      }
-      return undefined;
-    }
-    const back = returnFocusTo.current;
-    returnFocusTo.current = null;
-    if (back && document.contains(back)) back.focus({ preventScroll: true });
-    return undefined;
-  }, [isOpen]);
+  const onPanelKeyDown = useDialogFocus(rootRef, { open: isOpen, onClose, name: 'the notification centre' });
 
-  /*
-   * The panel owns the keyboard while it is up, so Tab wraps inside it rather
-   * than walking out into the desktop behind the scrim.
-   */
-  const onPanelKeyDown = useCallback((e) => {
-    if (wrapTab(rootRef.current, e)) e.preventDefault();
+  // Dismissing takes the focused button with it. Stand on whatever moved up.
+  const focusAt = useRef(0);
+  const onPanelFocus = useCallback((e) => {
+    focusAt.current = Math.max(0, focusablesIn(rootRef.current).indexOf(e.target));
   }, []);
-
-  /*
-   * Escape goes through the keymap rather than a raw window listener. The
-   * panel owns the keyboard while it is up, so its own close chord resolves
-   * ahead of the desktop's — and the binding disappears with the panel instead
-   * of lingering as a listener that fires whenever isOpen happens to be true.
-   */
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const offScope = keymap.pushScope(SCOPES.MODAL);
-    const offBind = keymap.bind('escape', onClose, {
-      scope: SCOPES.MODAL,
-      description: 'Close the notification centre',
-      owner: 'notifications',
-    });
-    return () => { offBind(); offScope(); };
-  }, [isOpen, onClose]);
 
   // Times are only worth re-rendering while someone is looking at them.
   useEffect(() => {
@@ -136,7 +114,8 @@ export function NotificationCenter({ isOpen, onClose }) {
   useEffect(() => {
     const offs = [
       eventBus.subscribe(eventBus.TOPICS.NOTIFICATION_NEW, (data) => {
-        setNotifications((prev) => [{ id: Date.now(), at: Date.now(), unread: true, ...data }, ...prev]);
+        const item = { id: nextNotificationId(), at: Date.now(), unread: true, ...data };
+        setNotifications((prev) => [item, ...prev].slice(0, MAX_HISTORY));
       }),
       eventBus.subscribe(eventBus.TOPICS.NOTIFICATION_READ, (id) => {
         setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, unread: false } : n)));
@@ -151,6 +130,15 @@ export function NotificationCenter({ isOpen, onClose }) {
 
   const unread = notifications.filter((n) => n.unread).length;
 
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!isOpen || !root) return;
+    const at = document.activeElement;
+    if (at && at !== document.body && !(at.disabled && root.contains(at))) return;
+    const left = focusablesIn(root);
+    (left[Math.min(focusAt.current, left.length - 1)] || root).focus({ preventScroll: true });
+  }, [notifications]);
+
   /** Newest first, grouped by app, groups ordered by their newest member. */
   const groups = useMemo(() => {
     const byApp = new Map();
@@ -164,8 +152,17 @@ export function NotificationCenter({ isOpen, onClose }) {
   const dismiss = useCallback((id) => setNotifications((p) => p.filter((n) => n.id !== id)), []);
   const markRead = useCallback((id) => setNotifications((p) => p.map((n) => (n.id === id ? { ...n, unread: false } : n))), []);
   const dismissApp = useCallback((app) => setNotifications((p) => p.filter((n) => n.app !== app)), []);
+  const openNotification = useCallback((n) => {
+    markRead(n.id);
+    const appId = appIdFor(n);
+    if (!appId) return;
+    onClose();
+    goToApp(appId);
+  }, [markRead, onClose]);
 
   return (
+    <>
+    <NotificationToast enabled={!isOpen && !silenced} preview={settings.notifications.showPreviews} />
     <AnimatePresence>
       {isOpen && (
         <>
@@ -183,12 +180,14 @@ export function NotificationCenter({ isOpen, onClose }) {
             onClick={onClose}
           />
 
-          <motion.aside
+          <motion.div
             data-notification-center
             ref={rootRef}
             tabIndex={-1}
             onKeyDown={onPanelKeyDown}
+            onFocus={onPanelFocus}
             role="dialog"
+            aria-modal="true"
             aria-label="Notifications and quick settings"
             className="fixed right-0 z-[1800] flex flex-col border-l w-full sm:w-[400px]"
             style={{
@@ -204,14 +203,32 @@ export function NotificationCenter({ isOpen, onClose }) {
             transition={motionSettings.spring('normal')}
           >
             {/* ---- header ---- */}
-            <header
-              className="flex items-center gap-2 px-4 h-12 border-b shrink-0"
-              style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-surface-alt)' }}
+            <WindowHeaderBar
+              className="!min-h-12"
+              icon={<Bell size={15} />}
+              title="Notifications"
+              actions={(
+                <>
+                  {notifications.length > 0 && (
+                    <>
+                      <WindowControlButton
+                        label="Mark all as read"
+                        onClick={() => setNotifications((p) => p.map((n) => ({ ...n, unread: false })))}
+                        disabled={unread === 0}
+                      >
+                        <Check size={14} />
+                      </WindowControlButton>
+                      <WindowControlButton label="Clear all" onClick={() => setNotifications([])}>
+                        <Trash2 size={14} />
+                      </WindowControlButton>
+                    </>
+                  )}
+                  <WindowControlButton label="Close notifications" onClick={onClose}>
+                    <X size={14} />
+                  </WindowControlButton>
+                </>
+              )}
             >
-              <Bell size={15} style={{ color: 'var(--theme-text)' }} />
-              <h2 className="text-[13px] font-semibold" style={{ color: 'var(--theme-text)' }}>
-                Notifications
-              </h2>
               {unread > 0 && (
                 <span
                   className="px-1.5 py-px text-[10px] font-semibold tabular-nums"
@@ -221,25 +238,33 @@ export function NotificationCenter({ isOpen, onClose }) {
                     borderRadius: 'var(--theme-radius-sm)',
                   }}
                 >
-                  {unread}
+                  {unread}<span className="sr-only"> unread</span>
                 </span>
               )}
-              <div className="flex-1" />
-              {notifications.length > 0 && (
-                <>
-                  <IconButton
-                    label="Mark all as read"
-                    onClick={() => setNotifications((p) => p.map((n) => ({ ...n, unread: false })))}
-                    disabled={unread === 0}
-                  >
-                    <Check size={14} />
-                  </IconButton>
-                  <IconButton label="Clear all" onClick={() => setNotifications([])}>
-                    <X size={14} />
-                  </IconButton>
-                </>
-              )}
-            </header>
+            </WindowHeaderBar>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={paused}
+              data-press="flat"
+              onClick={() => updateSetting('notifications.demoPaused', !paused)}
+              className="shrink-0 flex items-center gap-2 px-4 h-9 border-b text-left text-[12px] cursor-pointer"
+              style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
+            >
+              <span className="flex-1">Pause demo notifications</span>
+              <span
+                aria-hidden="true"
+                className="flex w-8 h-4 p-0.5 border"
+                style={{
+                  justifyContent: paused ? 'flex-end' : 'flex-start',
+                  backgroundColor: paused ? 'var(--theme-accent)' : 'transparent',
+                  borderColor: paused ? 'var(--theme-accent)' : 'var(--theme-text-muted)',
+                }}
+              >
+                <span className="w-2.5 h-full" style={{ backgroundColor: paused ? 'var(--theme-accent-text)' : 'var(--theme-text-muted)' }} />
+              </span>
+            </button>
 
             {/* ---- notifications ---- */}
             <div className="flex-1 min-h-0 overflow-y-auto">
@@ -273,7 +298,7 @@ export function NotificationCenter({ isOpen, onClose }) {
                             {app}
                           </span>
                           <span className="text-[10px] tabular-nums" style={{ color: 'var(--theme-text-muted)' }}>
-                            {items.length}
+                            {items.length}<span className="sr-only"> notifications</span>
                           </span>
                           <motion.span
                             animate={{ rotate: isCollapsed ? -90 : 0 }}
@@ -305,9 +330,10 @@ export function NotificationCenter({ isOpen, onClose }) {
                             {items.map((n) => (
                               <NotificationRow
                                 key={n.id}
+                                preview={settings.notifications.showPreviews}
                                 n={n}
                                 now={now}
-                                onRead={markRead}
+                                onOpen={openNotification}
                                 onDismiss={dismiss}
                               />
                             ))}
@@ -325,15 +351,16 @@ export function NotificationCenter({ isOpen, onClose }) {
               <MediaControls />
               <QuickSettingsStrip onClose={onClose} />
             </div>
-          </motion.aside>
+          </motion.div>
         </>
       )}
     </AnimatePresence>
+    </>
   );
 }
 
 /** A single notification. Dismiss appears on hover, and on focus for the keyboard. */
-function NotificationRow({ n, now, onRead, onDismiss }) {
+function NotificationRow({ n, now, onOpen, onDismiss, preview }) {
   return (
     <div
       className="group/row relative flex gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--theme-surface-alt)]"
@@ -345,16 +372,17 @@ function NotificationRow({ n, now, onRead, onDismiss }) {
       )}
 
       {/*
-        A real button, not a div with a click handler: marking a notification
-        read is an action, and Tab has to be able to reach it and Enter has to
+        A real button, not a div with a click handler: opening a notification
+        is an action, and Tab has to be able to reach it and Enter has to
         work. The button carries the whole body so the hit area is unchanged.
       */}
       <button
         type="button"
-        onClick={() => n.unread && onRead(n.id)}
-        aria-label={n.unread ? `Mark as read: ${n.title}` : n.title}
+        data-press="flat"
+        onClick={() => onOpen(n)}
         className="flex-1 min-w-0 text-left cursor-pointer"
       >
+        {n.unread && <span className="sr-only">Unread. </span>}
         <div className="flex items-baseline gap-2">
           <span className="text-[12px] font-medium truncate" style={{ color: 'var(--theme-text)' }}>
             {n.title}
@@ -364,7 +392,7 @@ function NotificationRow({ n, now, onRead, onDismiss }) {
           </span>
         </div>
         <p className="text-[12px] leading-snug line-clamp-2 mt-0.5" style={{ color: 'var(--theme-text-muted)' }}>
-          {n.message}
+          {preview ? n.message : 'Preview hidden'}
         </p>
       </button>
 
@@ -377,21 +405,6 @@ function NotificationRow({ n, now, onRead, onDismiss }) {
         <X size={12} />
       </button>
     </div>
-  );
-}
-
-function IconButton({ children, label, onClick, disabled }) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      title={label}
-      aria-label={label}
-      className="p-1.5 transition-opacity disabled:opacity-30 hover:bg-[var(--theme-surface)]"
-      style={{ color: 'var(--theme-text-muted)', borderRadius: 'var(--theme-radius-sm)' }}
-    >
-      {children}
-    </button>
   );
 }
 
@@ -412,7 +425,7 @@ function QuickSettingsStrip({ onClose }) {
       act: () => updateSetting('system.wifi', !settings.system.wifi) },
     { key: 'bt', icon: Bluetooth, label: 'Bluetooth', on: settings.system.bluetooth,
       act: () => updateSetting('system.bluetooth', !settings.system.bluetooth) },
-    { key: 'theme', icon: dark ? Moon : Sun, label: dark ? 'Dark' : 'Light', on: dark,
+    { key: 'theme', icon: dark ? Moon : Sun, label: 'Dark mode', on: dark,
       act: () => { const next = dark ? 'light' : 'dark'; setTheme(next); updateSetting('theme.mode', next); } },
     { key: 'dnd', icon: settings.notifications.doNotDisturb ? BellOff : Bell, label: 'Do not disturb',
       on: settings.notifications.doNotDisturb,
@@ -428,13 +441,7 @@ function QuickSettingsStrip({ onClose }) {
             onClick={t.act}
             aria-pressed={t.on}
             title={t.label}
-            className="flex flex-col items-center justify-center gap-1 py-2 border transition-colors"
-            style={{
-              backgroundColor: t.on ? 'var(--theme-accent)' : 'var(--theme-surface-alt)',
-              borderColor: t.on ? 'var(--theme-accent)' : 'var(--theme-border)',
-              color: t.on ? 'var(--theme-accent-text)' : 'var(--theme-text-muted)',
-              borderRadius: 'var(--theme-radius-sm)',
-            }}
+            className="wc-toggle flex flex-col items-center justify-center gap-1 py-2"
           >
             <t.icon size={15} />
             <span className="text-[9px] font-medium leading-none truncate max-w-full px-1">{t.label}</span>
@@ -466,6 +473,7 @@ function QuickSettingsStrip({ onClose }) {
           className="flex items-center gap-1 text-[11px] px-1.5 py-1"
           style={{ color: 'var(--theme-text-muted)' }}
           title="Open Settings"
+          aria-label="Open Settings"
         >
           <Settings2 size={13} />
         </button>
@@ -486,7 +494,7 @@ function Slider({ icon: Icon, label, value, onChange }) {
         value={value}
         aria-label={label}
         onChange={(e) => onChange(parseInt(e.target.value, 10))}
-        className="flex-1 h-1 appearance-none cursor-pointer"
+        className="flex-1 h-1 appearance-none cursor-ew-resize"
         style={{
           borderRadius: 'var(--theme-radius-sm)',
           background: `linear-gradient(to right, var(--theme-accent) ${value}%, var(--theme-border) ${value}%)`,

@@ -9,9 +9,17 @@ import { SettingsApp as RawSettingsApp } from '../../apps/SettingsApp.jsx';
 import { TaskManagerApp as RawTaskManagerApp } from '../../apps/TaskManagerApp.jsx';
 import { TileConfiguratorApp as RawTileConfiguratorApp } from '../../apps/TileConfiguratorApp.jsx';
 import { store, dispatch, actions } from '../../kernel/index.js';
+import { useTheme } from '../../ThemeContext.jsx';
 import keymap, { MOD_CHOICES } from '../../services/keymap.js';
 
-export const SettingsApp = withConsole(RawSettingsApp, {
+/** The theme controls, held where the console's handler can reach them. */
+let theming = null;
+function SettingsBody(props) {
+  theming = useTheme();
+  return <RawSettingsApp {...props} />;
+}
+
+export const SettingsApp = withConsole(SettingsBody, {
   appId: 'settings',
   title: 'Settings',
   console: {
@@ -19,19 +27,27 @@ export const SettingsApp = withConsole(RawSettingsApp, {
     suggestions: ['dark mode', 'motion reduced', 'what is the modifier?'],
     handler: async (text) => {
       const q = text.toLowerCase();
-      const raw = localStorage.getItem('modernos:v1:theme');
-      const theme = raw ? JSON.parse(raw) : null;
+      const { theme, setTheme, updateTheme } = theming;
+
+      const mode = q.match(/\b(dark|light)\b/)?.[1];
+      if (mode) { setTheme(mode); return `Switched to the ${mode} theme.`; }
+      const level = q.match(/(?:motion|animations?)\s+(full|reduced|none|off)\b/)?.[1];
+      if (level) {
+        const next = level === 'off' ? 'none' : level;
+        updateTheme({ motion: { ...theme.motion, level: next } });
+        return `Motion is now ${next}.`;
+      }
 
       if (/modifier|shortcut key|\$mod/.test(q)) {
         return `The window-manager modifier is ${MOD_CHOICES[keymap.getMod()]?.label || keymap.getMod()}. ` +
           'Super is unavailable because Windows takes Meta+digit before the page sees it.';
       }
-      if (/theme|colou?r|preset/.test(q) && theme) {
+      if (/theme|colou?r|preset/.test(q)) {
         return `Current theme: ${theme.name} (${theme.mode}).\n` +
           `accent ${theme.colors.accent}, surface ${theme.colors.surface}, ` +
           `${theme.radius}px radius, ${theme.borderWidth}px border, ${theme.shadow} shadow.`;
       }
-      if (/motion|animation/.test(q) && theme) {
+      if (/motion|animation/.test(q)) {
         return `Motion is ${theme.motion.level} at ${theme.motion.speed}x. ` +
           'The system reduce-motion preference is a floor over whatever is set here.';
       }

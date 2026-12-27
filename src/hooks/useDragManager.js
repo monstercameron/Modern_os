@@ -1,12 +1,15 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { SN } from '../utils/constants.js';
-import { ghostFromPoint } from '../utils/geometry.js';
 import { detectSnapZone, getSnapBounds, SNAP_ZONES } from '../utils/snapZones.js';
 import { TB } from '../utils/constants.js';
+import { overTaskbar } from '../features/wm/carry.js';
+
+/** Pixels the pointer must travel before a drag can snap. */
+const MIN_SNAP_TRAVEL = 8;
 
 /**
  * Evaluate snap zone based on pointer position
- * Uses perimeter-based zone detection for predictive snapping
+ * The preview rectangle is the rectangle a drop there would give
  */
 function evaluateSnapZone(point, screenWidth, screenHeight) {
   // Detect which zone the pointer is in
@@ -53,18 +56,42 @@ export function useDragManager() {
   // Refs for drag performance optimization
   const dragRAF = useRef(0);
   const dragPtRef = useRef(null);
-  const targetsRef = useRef([]);
   const dragOverRef = useRef(null);
   const dragPreviewRef = useRef(null);
+  const overlayTimer = useRef(0);
+  /** Where this drag was grabbed. */
+  const grabRef = useRef(null);
+
+  useEffect(() => () => {
+    clearTimeout(overlayTimer.current);
+    cancelAnimationFrame(dragRAF.current);
+    dragRAF.current = 0;
+  }, []);
+
+  /*
+   * The preview and the drop both ask here, so they cannot disagree. A jittery
+   * click beside an edge is not a snap gesture.
+   */
+  const snapAt = (point) => {
+    const from = grabRef.current;
+    const jitter = from && Math.hypot(point.x - from.x, point.y - from.y) < MIN_SNAP_TRAVEL;
+    // Over the taskbar a drag is on its way to a workspace button, not an edge.
+    if (jitter || overTaskbar(point)) return { zone: null, rect: null, snapType: null };
+    // Screen dimensions, less the taskbar.
+    return evaluateSnapZone(point, window.innerWidth, window.innerHeight - TB);
+  };
 
   /**
    * Initialize drag operation
+   * @param {Object} win - The window being dragged
+   * @param {{x: number, y: number}|null} [from] - Pointer position at the grab
    */
-  const primeDrag = (window) => {
+  const primeDrag = (win, from = null) => {
+    grabRef.current = from;
     dragPreviewRef.current = null;
     dragOverRef.current = null;
     setDrag({ 
-      activeId: window.id, 
+      activeId: win.id, 
       targets: [], 
       over: null, 
       candidate: null, 
@@ -73,14 +100,15 @@ export function useDragManager() {
     });
     
     // Show snap overlay after 100ms
-    setTimeout(() => {
-      setDrag(d => d.activeId === window.id ? { ...d, showOverlay: true } : d);
+    clearTimeout(overlayTimer.current);
+    overlayTimer.current = setTimeout(() => {
+      setDrag(d => d.activeId === win.id ? { ...d, showOverlay: true } : d);
     }, 100);
   };
 
   /**
    * Handle drag movement with pointer position
-   * Uses perimeter-based snap zone detection
+   * Keeps the preview in step with the zone under the pointer
    */
   const handleDrag = (windowId, point) => {
     dragPtRef.current = point;
@@ -93,12 +121,8 @@ export function useDragManager() {
           return; 
         }
         
-        // Get screen dimensions (subtract taskbar height)
-        const screenWidth = window.innerWidth;
-        const screenHeight = window.innerHeight - TB;
-        
         // Detect snap zone based on pointer position
-        const snapResult = evaluateSnapZone(cur, screenWidth, screenHeight);
+        const snapResult = snapAt(cur);
         const over = snapResult.zone;
         const snapRect = snapResult.rect;
         const prevRect = dragPreviewRef.current;
@@ -133,17 +157,14 @@ export function useDragManager() {
    * Complete drag operation and return snap target
    */
   const endDrag = (point) => {
+    clearTimeout(overlayTimer.current);
     if (dragRAF.current) { 
       cancelAnimationFrame(dragRAF.current); 
       dragRAF.current = 0; 
     }
     
-    // Get screen dimensions
-    const screenWidth = window.innerWidth;
-    const screenHeight = window.innerHeight - TB;
-    
     // Evaluate final snap zone at drop point
-    const snapResult = evaluateSnapZone(point, screenWidth, screenHeight);
+    const snapResult = snapAt(point);
     
     dragPreviewRef.current = null;
     dragOverRef.current = null;
@@ -163,7 +184,8 @@ export function useDragManager() {
   /**
    * Clear drag state
    */
-  const clearDrag = () => {
+  const clearDrag = useCallback(() => {
+    clearTimeout(overlayTimer.current);
     if (dragRAF.current) { 
       cancelAnimationFrame(dragRAF.current); 
       dragRAF.current = 0; 
@@ -178,7 +200,7 @@ export function useDragManager() {
       preview: null,
       showOverlay: false
     });
-  };
+  }, []);
 
   return {
     drag,

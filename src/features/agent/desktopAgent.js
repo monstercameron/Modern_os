@@ -36,11 +36,17 @@ const describeWindows = (windows) => (windows.length
 
 /**
  * Answer a request against the whole desktop.
+ * @param {string} text
+ * @param {object} [options]
+ * @param {string[]} [options.targets] window ids the request is about; without
+ *   it, "the window" means the focused one
  * @returns {Promise<string|null>} null when nothing matched
  */
-export async function runDesktopAgent(text) {
+export async function runDesktopAgent(text, { targets } = {}) {
   const q = text.trim().toLowerCase();
   const state = store.getState();
+  const picked = state.windows.filter((w) => (targets ? targets.includes(w.id) : w.id === state.activeId));
+  const nonePicked = targets ? 'No window is in context. Add one first.' : null;
 
   // ---- opening and closing apps ----
   if (/^(open|launch|start|run)\b/.test(q)) {
@@ -51,28 +57,33 @@ export async function runDesktopAgent(text) {
   }
 
   if (/^(close|quit|kill)\b/.test(q)) {
-    if (/all/.test(q)) {
+    // "close all these" means the selection, not the desktop.
+    const selection = targets && /\b(these|those|selected|context)\b/.test(q);
+    if (/\ball\b/.test(q) && !selection) {
       const n = state.windows.length;
       state.windows.forEach((w) => dispatch(actions.closeWindow(w.id)));
       return `Closed ${n} window${n === 1 ? '' : 's'}.`;
     }
-    const app = findApp(q);
-    const target = app
-      ? state.windows.find((w) => w.appId === app.id)
-      : state.windows.find((w) => w.id === state.activeId);
-    if (!target) return app ? `${app.title} is not open.` : 'Nothing is focused.';
-    dispatch(actions.closeWindow(target.id));
-    return `Closed ${target.t}.`;
+    // Skipped for a selection: "context" would otherwise name the Text app.
+    const app = selection ? null : findApp(q);
+    let chosen = picked;
+    if (app) {
+      const match = (targets && picked.find((w) => w.appId === app.id))
+        || state.windows.find((w) => w.appId === app.id);
+      chosen = match ? [match] : [];
+    }
+    if (!chosen.length) return app ? `${app.title} is not open.` : nonePicked || 'Nothing is focused.';
+    chosen.forEach((w) => dispatch(actions.closeWindow(w.id)));
+    return `Closed ${chosen.map((w) => w.t).join(', ')}.`;
   }
 
   // ---- workspaces ----
   if (/workspace|desktop \d/.test(q)) {
     const n = parseInt(q.replace(/\D+/g, ''), 10);
     if (/move|send/.test(q) && n) {
-      const id = state.activeId;
-      if (!id) return 'Nothing is focused to move.';
-      dispatch(actions.moveWindowToWorkspace(id, n));
-      return `Moved ${state.windows.find((w) => w.id === id)?.t} to workspace ${n}.`;
+      if (!picked.length) return nonePicked || 'Nothing is focused to move.';
+      picked.forEach((w) => dispatch(actions.moveWindowToWorkspace(w.id, n)));
+      return `Moved ${picked.map((w) => w.t).join(', ')} to workspace ${n}.`;
     }
     if (n) {
       dispatch(actions.switchWorkspace(n));
@@ -87,11 +98,13 @@ export async function runDesktopAgent(text) {
 
   // ---- window layout ----
   if (/float|untile/.test(q)) {
-    const id = state.activeId;
-    if (!id) return 'Nothing is focused.';
-    dispatch(actions.toggleFloating(id));
-    const w = store.getState().windows.find((x) => x.id === id);
-    return `${w.t} is now ${w.floating ? 'floating' : 'tiled'}.`;
+    if (!picked.length) return nonePicked || 'Nothing is focused.';
+    picked.forEach((w) => dispatch(actions.toggleFloating(w.id)));
+    const after = store.getState().windows;
+    return picked
+      .map(({ id }) => after.find((x) => x.id === id))
+      .map((w) => `${w.t} is now ${w.floating ? 'floating' : 'tiled'}.`)
+      .join('\n');
   }
   if (/tile|arrange|layout/.test(q)) {
     const tiled = state.windows.filter((w) => !w.floating && !w.m && w.ws === state.workspaces.current);

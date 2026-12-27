@@ -142,10 +142,10 @@ export const FILES = [
 ];
 
 export const TRACKS = [
-  { id: 1, title: 'Electric Dreams', artist: 'Neon Lights', album: 'Synthwave City', len: '4:05' },
-  { id: 2, title: 'Midnight Drive', artist: 'Retro Wave', album: 'Highway 84', len: '3:18' },
-  { id: 3, title: 'Starlight', artist: 'Cosmic Ray', album: 'Galaxy Tour', len: '5:12' },
-  { id: 4, title: 'Ocean Breeze', artist: 'Chill Beats', album: 'Summer Vibes', len: '4:27' },
+  { id: 1, title: 'Summer Vibes', artist: 'Neon Lights', album: 'Synthwave City', len: '4:05' },
+  { id: 2, title: 'Night Drive', artist: 'The Tiles', album: 'Highway 84', len: '3:18' },
+  { id: 3, title: 'Paper Planes', artist: 'Metro Line', album: 'Galaxy Tour', len: '5:12' },
+  { id: 4, title: 'Ocean Breeze', artist: 'Chill Beats', album: 'Coastline', len: '4:27' },
   { id: 5, title: 'Tokyo Nights', artist: 'City Pop', album: 'Urban Dreams', len: '3:43' },
   { id: 6, title: 'Neon Paradise', artist: 'Retro Wave', album: 'Highway 84', len: '3:09' },
 ];

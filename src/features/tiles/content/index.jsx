@@ -15,41 +15,203 @@
  * @property {number} badge        - unread count for this app
  * @property {boolean} hovered     - pointer is over the tile
  * @property {boolean} badgePulse  - badge just changed, play the pulse
- * @property {boolean} playing     - media tiles: transport state
- * @property {Function} setPlaying
  * @property {Function} onQuick    - quick action from the tile face
+ * @property {boolean} focused    - the tile is the keyboard selection
+ * @property {object} liveliness  - what the tile has room for (tileLiveliness.js)
  */
 
-import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
+import React, { useContext, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Mail, MessageCircle, Calendar, FileText, Image, Cloud, Play, Pause,
+  SkipBack, SkipForward, Check, RefreshCw, PenLine, Reply, MessagesSquare, Plus,
+  Navigation, BookOpen, FileCode, Phone, MessageSquare, Newspaper, Globe, ExternalLink,
 } from 'lucide-react';
+import { useMotion } from '../../../hooks/useMotion.js';
+import { dispatch, actions } from '../../../kernel/index.js';
 import { Flip, Slide, Roll, Peek, Marquee } from '../motionKit.jsx';
 import { useTileFeed } from '../useTileFeed.js';
-
-const REVEAL = {
-  initial: { opacity: 0, y: 4 },
-  animate: { opacity: 1, y: 0 },
-  transition: { type: 'spring', stiffness: 400, damping: 30, mass: 0.8 },
-};
+import { TileTab } from '../tileTab.js';
+import { clockTime, itemOf, positionOf, skip, toggle, usePlayback } from '../../apps/playback.js';
+import { CycleArt, Mosaic, PeekPanels, Scene, Scrim, useChangeCount, useTileFlip } from '../liveFaces.jsx';
 
 const NUDGE = {
   transition: { type: 'spring', stiffness: 400, damping: 30, mass: 0.8 },
 };
 
-/** Small pill button used across the tile faces. */
-function QuickButton({ children, onClick, className = '' }) {
+/**
+ * A control that lives on a tile face. It keeps its presses and clicks to
+ * itself, so using it never long-presses, depresses or launches the tile.
+ */
+function TileControlButton({ children, onClick, className = '', ...rest }) {
+  const full = useMotion().level === 'full';
+  const tabbable = useContext(TileTab);
   return (
-    <button
+    <motion.button
+      type="button"
+      data-tile-control
+      tabIndex={tabbable ? 0 : -1}
+      onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => { e.stopPropagation(); onClick?.(); }}
-      className={`w-full px-2 py-1 bg-black/30 border border-white/30 text-[10px] font-medium ${className}`}
+      initial="rest"
+      whileHover="hover"
+      // The press is the shell's own (services/pressFeedback.js).
+      variants={full ? { rest: { scale: 1 }, hover: { scale: 1.06 } } : undefined}
+      className={`cursor-pointer bg-black/30 border border-white/30 hover:bg-black/45 flex items-center justify-center gap-1 ${className}`}
+      {...rest}
     >
       {children}
-    </button>
+    </motion.button>
   );
 }
 
+/** An icon that nudges (or spins) when its control is hovered. */
+function ControlIcon({ spin = false, children }) {
+  const full = useMotion().level === 'full';
+  return (
+    <motion.span
+      aria-hidden="true"
+      className="inline-flex"
+      variants={full ? { rest: { rotate: 0, y: 0 }, hover: spin ? { rotate: 360 } : { y: -1 } } : undefined}
+    >
+      {children}
+    </motion.span>
+  );
+}
+
+const LAYOUTS = {
+  'horizontal-strip': 'flex flex-row gap-1',
+  'vertical-stack': 'flex flex-col gap-1',
+  'icon-pill': 'flex flex-row gap-1 self-start',
+  toolbar: 'flex flex-row flex-wrap gap-1 w-full',
+};
+
+/** What a face has room to show right now. */
+function viewOf({ liveliness, hovered, focused }) {
+  const { controls, feed, localHeight } = liveliness;
+  const live = controls.visibility === 'always'
+    || (controls.visibility === 'hover' && (hovered || focused));
+  // On a short tile the controls take the second line's place.
+  const short = localHeight < 120;
+  const lines = feed.detail === 'metric' || (live && short) ? 1 : 2;
+  return { live, short, lines, extras: feed.detail === 'full' };
+}
+
+/**
+ * The controls of a face, laid out for the tile's shape and trimmed to what it
+ * can hold.
+ *
+ * Each item: { id, label, icon, onClick, text?, rank?, spin?, confirm? }. A
+ * lower `rank` survives trimming longer; `confirm` leaves a tick behind, which
+ * is needed because "Mark read" removes itself by working.
+ */
+function TileControls({ items, ...props }) {
+  const { liveliness } = props;
+  const { level } = useMotion();
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return undefined;
+    const t = setTimeout(() => setDone(false), 900);
+    return () => clearTimeout(t);
+  }, [done]);
+
+  const { layout, maxControls, showLabels } = liveliness.controls;
+  const kept = [...items].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0)).slice(0, maxControls);
+  const shown = items.filter((item) => kept.includes(item));
+  const stacked = layout === 'vertical-stack';
+  const pill = layout === 'icon-pill';
+  const move = level === 'full' ? { y: 6 } : {};
+  const duration = level === 'none' ? 0 : 0.16;
+
+  return (
+    <AnimatePresence initial={false}>
+      {viewOf(props).live && (shown.length > 0 || done) && (
+        <motion.div
+          data-tile-controls={layout}
+          className={`shrink-0 ${LAYOUTS[layout]}`}
+          initial={{ opacity: 0, ...move }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, transition: { duration: 0 } }}
+          transition={{ duration }}
+        >
+          {shown.map((item) => {
+            const text = showLabels && item.text;
+            return (
+              <TileControlButton
+                key={item.id}
+                aria-label={item.label}
+                title={item.label}
+                className={`min-w-0 px-2 py-1 text-[10px] font-medium ${text && !stacked ? 'flex-1' : ''} ${pill ? 'rounded-full' : ''}`}
+                onClick={() => { if (item.confirm) setDone(true); item.onClick?.(); }}
+              >
+                <ControlIcon spin={item.spin}>{item.icon}</ControlIcon>
+                {text && <span className="truncate">{item.text}</span>}
+              </TileControlButton>
+            );
+          })}
+          {done && (
+            <motion.span
+              data-tile-glyph="confirm"
+              role="status"
+              aria-label="Marked read"
+              className="shrink-0 self-start px-2 py-1 bg-white/30"
+              initial={level === 'full' ? { scale: 0.3, opacity: 0 } : { opacity: level === 'none' ? 1 : 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+            >
+              <Check size={11} />
+            </motion.span>
+          )}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+const markRead = (appId) => ({
+  id: 'read',
+  label: 'Mark read',
+  icon: <Check size={11} />,
+  confirm: true,
+  onClick: () => dispatch(actions.clearBadge(appId)),
+});
+
+/** Previous, play/pause and next for the media tiles, with play kept longest. */
+function mediaItems({ playing, setPlaying, onStep }) {
+  return [
+    { id: 'prev', rank: 2, label: 'Previous', icon: <SkipBack size={11} />, onClick: () => onStep(-1) },
+    {
+      id: 'play',
+      rank: 0,
+      label: playing ? 'Pause' : 'Play',
+      text: playing ? 'Pause' : 'Play',
+      icon: <PlayGlyph playing={playing} />,
+      onClick: () => setPlaying((p) => !p),
+    },
+    { id: 'next', rank: 1, label: 'Next', icon: <SkipForward size={11} />, onClick: () => onStep(1) },
+  ];
+}
+
+/** Play and pause morphing into each other. */
+function PlayGlyph({ playing }) {
+  const { level } = useMotion();
+  const full = level === 'full';
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      <motion.span
+        key={playing ? 'pause' : 'play'}
+        className="inline-flex"
+        initial={full ? { scale: 0.3, rotate: -90, opacity: 0 } : { opacity: 0 }}
+        animate={{ scale: 1, rotate: 0, opacity: 1 }}
+        exit={full ? { scale: 0.3, rotate: 90, opacity: 0 } : { opacity: 0 }}
+        transition={{ duration: level === 'none' ? 0 : 0.14 }}
+      >
+        {playing ? <Pause size={11} /> : <Play size={11} />}
+      </motion.span>
+    </AnimatePresence>
+  );
+}
+
+/** A position in a short playlist that wraps at both ends. */
 const Frame = ({ children }) => (
   <div className="h-full flex flex-col justify-between">{children}</div>
 );
@@ -65,19 +227,19 @@ const Head = ({ children }) => (
  * replaces the last one flips, another message in a thread slides, a number
  * rolls. Faces pass the feed straight through and get the right movement.
  */
-function LiveLine({ feed, fallback = null }) {
+function LiveLine({ feed, fallback = null, lines = 2 }) {
   const { data, revision, effect } = feed;
   if (!data) return fallback;
 
   const body = (
     <>
       <Marquee className="font-medium text-[10px]">{data.headline}</Marquee>
-      {data.sub && <div className="text-white/70 text-[10px] truncate">{data.sub}</div>}
+      {lines > 1 && data.sub && <div className="text-white/70 text-[10px] truncate">{data.sub}</div>}
     </>
   );
 
   if (effect === 'flip') return <Flip trigger={revision} className="mt-1">{body}</Flip>;
-  if (effect === 'slide') return <Slide trigger={revision} className="mt-1 h-[26px]">{body}</Slide>;
+  if (effect === 'slide') return <Slide trigger={revision} className={`mt-1 ${lines > 1 ? 'h-[26px]' : 'h-[15px]'}`}>{body}</Slide>;
   return <Peek trigger={revision} className="mt-1">{body}</Peek>;
 }
 
@@ -89,12 +251,14 @@ const Hint = ({ children, mono = false }) => (
 
 // ---------------------------------------------------------------- email
 
-function EmailTile({ app, badge, hovered, badgePulse, onQuick }) {
+function EmailTile(props) {
+  const { app, badge, badgePulse, onQuick } = props;
   const feed = useTileFeed('email');
+  const { lines } = viewOf(props);
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold flex items-center gap-2">
             {app.title}
             {badge > 0 && (
@@ -111,6 +275,7 @@ function EmailTile({ app, badge, hovered, badgePulse, onQuick }) {
             <div className="text-white/90">
               <LiveLine
                 feed={feed}
+                lines={lines}
                 fallback={<div className="text-[10px] mt-1 text-white/70">Nothing new</div>}
               />
             </div>
@@ -118,99 +283,122 @@ function EmailTile({ app, badge, hovered, badgePulse, onQuick }) {
         </div>
         <Mail className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL}>
-          <QuickButton onClick={() => onQuick?.({ action: 'compose' })}>✉️ Compose New</QuickButton>
-        </motion.div>
-      )}
+      <TileControls
+        {...props}
+        items={[
+          { id: 'compose', label: 'Compose New', text: 'Compose', icon: <PenLine size={11} />, onClick: () => onQuick?.({ action: 'compose' }) },
+          ...(badge > 0 ? [markRead(app.id)] : []),
+        ]}
+      />
     </Frame>
   );
 }
 
 // ------------------------------------------------------------- messages
 
-function MessagesTile({ app, badge, hovered, onQuick }) {
+function MessagesTile(props) {
+  const { app, badge, onQuick } = props;
   const feed = useTileFeed('messages');
+  const { lines, extras } = viewOf(props);
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold flex items-center gap-2">
             {app.title}
             {badge > 0 && <span className="text-xs bg-white/30 px-1.5 py-0.5 rounded">{badge}</span>}
           </div>
-          {badge > 0 && <div className="text-white/90"><LiveLine feed={feed} /></div>}
+          {badge > 0 && <div className="text-white/90"><LiveLine feed={feed} lines={lines} /></div>}
         </div>
         <MessageCircle className="opacity-90" size={24} />
       </Head>
-      {hovered && badge > 0 && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <Hint>⏰ 2 min ago</Hint>
-          <QuickButton onClick={() => onQuick?.({ action: 'reply', contact: 'Sarah Johnson' })}>
-            💬 Reply to Sarah
-          </QuickButton>
-        </motion.div>
-      )}
+      {extras && badge > 0 && <Hint>⏰ 2 min ago</Hint>}
+      <TileControls
+        {...props}
+        items={badge > 0 ? [
+          { id: 'reply', label: 'Reply to Sarah', text: 'Reply to Sarah', icon: <Reply size={11} />, onClick: () => onQuick?.({ action: 'reply', contact: 'Sarah Johnson' }) },
+          markRead(app.id),
+        ] : []}
+      />
     </Frame>
   );
 }
 
 // ----------------------------------------------------------------- chat
 
-function ChatTile({ app, hovered, onQuick }) {
+function ChatTile(props) {
+  const { app, badge, onQuick } = props;
+  const { lines, extras } = viewOf(props);
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold">{app.title}</div>
           <div className="text-white/90 text-[10px] mt-1">
             <div className="font-medium">Team Standup</div>
-            <div className="text-white/70 truncate">Alex: "Let's sync up at 3pm"</div>
+            {lines > 1 && <div className="text-white/70 truncate">Alex: "Let's sync up at 3pm"</div>}
           </div>
         </div>
         <MessageCircle className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <Hint>👥 12 members • 5 new</Hint>
-          <QuickButton onClick={() => onQuick?.({ action: 'openChat', chat: 'team-standup' })}>
-            💬 Open Chat
-          </QuickButton>
-        </motion.div>
-      )}
+      {extras && <Hint>👥 12 members • 5 new</Hint>}
+      <TileControls
+        {...props}
+        items={[
+          { id: 'open', label: 'Open Chat', text: 'Open Chat', icon: <MessagesSquare size={11} />, onClick: () => onQuick?.({ action: 'openChat', chat: 'team-standup' }) },
+          ...(badge > 0 ? [markRead(app.id)] : []),
+        ]}
+      />
     </Frame>
   );
 }
 
 // ------------------------------------------------------------- calendar
 
-function CalendarTile({ app, hovered, onQuick }) {
+function CalendarTile(props) {
+  const { app, onQuick, hovered, focused } = props;
   const feed = useTileFeed('calendar');
+  const { extras } = viewOf(props);
+  const ref = useRef(null);
+  const beat = useChangeCount(feed.revision);
+  // The whole tile turns over: what is next on the front, today on the back.
+  const back = useTileFlip(ref, beat % 2 === 1, hovered || focused);
+  const today = new Date();
   return (
-    <Frame>
-      <Head>
-        <div>
-          <div className="font-semibold">{app.title}</div>
-          <Slide trigger={feed.revision} className="text-white/70 text-[11px] mt-1 h-[15px]">
-            {feed.data ? `${feed.data.headline} ${feed.data.sub}` : 'Today: 3 events'}
-          </Slide>
-        </div>
-        <Calendar className="opacity-90" size={24} />
-      </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <Hint>9:00 Team Meeting</Hint>
-          <QuickButton onClick={() => onQuick?.({ action: 'addEvent' })}>➕ Add Event</QuickButton>
-        </motion.div>
-      )}
-    </Frame>
+    <div ref={ref} data-tile-side={back ? 'back' : 'front'} className="h-full min-h-0">
+      <Frame>
+        <Head>
+          {back ? (
+            <div className="min-w-0 flex items-baseline gap-2">
+              <span className="text-4xl font-light leading-none">{today.getDate()}</span>
+              <span className="text-[11px] text-white/80 truncate">{today.toLocaleDateString([], { weekday: 'long' })}</span>
+            </div>
+          ) : (
+            <div className="min-w-0">
+              <div className="font-semibold">{app.title}</div>
+              <Slide trigger={feed.revision} className="text-white/70 text-[11px] mt-1 h-[15px] whitespace-nowrap">
+                {feed.data ? `${feed.data.headline} ${feed.data.sub}` : 'Today: 3 events'}
+              </Slide>
+            </div>
+          )}
+          <Calendar className="opacity-90" size={24} />
+        </Head>
+        {extras && <Hint>9:00 Team Meeting</Hint>}
+        <TileControls
+          {...props}
+          items={[{ id: 'add', label: 'Add Event', text: 'Add Event', icon: <Plus size={11} />, onClick: () => onQuick?.({ action: 'addEvent' }) }]}
+        />
+      </Frame>
+    </div>
   );
 }
 
 // ---------------------------------------------------------------- tasks
 
-function TasksTile({ app, hovered, onQuick, Icon }) {
+function TasksTile(props) {
+  const { app, onQuick, Icon } = props;
   const feed = useTileFeed('tasks');
+  const { extras } = viewOf(props);
   return (
     <Frame>
       <Head>
@@ -222,19 +410,20 @@ function TasksTile({ app, hovered, onQuick, Icon }) {
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <Hint>✓ Finish presentation</Hint>
-          <QuickButton onClick={() => onQuick?.({ action: 'addTask' })}>➕ Add Task</QuickButton>
-        </motion.div>
-      )}
+      {extras && <Hint>✓ Finish presentation</Hint>}
+      <TileControls
+        {...props}
+        items={[{ id: 'add', label: 'Add Task', text: 'Add Task', icon: <Plus size={11} />, onClick: () => onQuick?.({ action: 'addTask' }) }]}
+      />
     </Frame>
   );
 }
 
 // ---------------------------------------------------------------- notes
 
-function NotesTile({ app, hovered, onQuick }) {
+function NotesTile(props) {
+  const { app, onQuick } = props;
+  const { extras } = viewOf(props);
   return (
     <Frame>
       <Head>
@@ -244,124 +433,172 @@ function NotesTile({ app, hovered, onQuick }) {
         </div>
         <FileText className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <Hint>📝 Meeting notes...</Hint>
-          <QuickButton onClick={() => onQuick?.({ action: 'newNote' })}>➕ New Note</QuickButton>
-        </motion.div>
-      )}
+      {extras && <Hint>📝 Meeting notes...</Hint>}
+      <TileControls
+        {...props}
+        items={[{ id: 'new', label: 'New Note', text: 'New Note', icon: <Plus size={11} />, onClick: () => onQuick?.({ action: 'newNote' }) }]}
+      />
     </Frame>
   );
 }
 
 // ---------------------------------------------------------------- music
 
-function MusicTile({ playing, setPlaying }) {
+/** A media tile's face of the shared player: what the app itself is playing. */
+function useChannel(channel) {
+  const playback = usePlayback();
+  const { id, playing } = playback[channel];
+  return {
+    item: itemOf(channel, id),
+    at: positionOf(playback, channel, id),
+    playing,
+    setPlaying: () => toggle(channel),
+    step: (by) => skip(channel, by),
+  };
+}
+
+function MusicTile(props) {
+  const { liveliness } = props;
+  const { item: { title, artist }, playing, setPlaying, step } = useChannel('music');
   return (
     <Frame>
-      <div className="flex gap-3">
-        <div className="w-12 h-12 bg-white/30 grid place-items-center text-white/80 text-[10px] font-semibold flex-shrink-0">🎵</div>
+      <div className="flex gap-3 min-h-0">
+        {liveliness.localWidth >= 200 && (
+          <div className="w-10 h-10 bg-white/30 grid place-items-center text-white/80 text-[10px] font-semibold flex-shrink-0">🎵</div>
+        )}
         <div className="flex-1 min-w-0">
-          <div className="font-semibold truncate">Summer Vibes</div>
-          <div className="text-white/70 text-[11px] truncate">Artist Name</div>
+          <div className="font-semibold truncate">{title}</div>
+          <div className="text-white/70 text-[11px] truncate">{artist}{playing ? ' · Playing' : ''}</div>
         </div>
       </div>
-      <div className="flex gap-1">
-        <button
-          onClick={(e) => { e.stopPropagation(); setPlaying((p) => !p); }}
-          className="flex-1 px-2 py-1.5 bg-black/30 border border-white/30 text-[11px] font-medium flex items-center justify-center gap-1"
-        >
-          {playing ? <><Pause size={12} /> Pause</> : <><Play size={12} /> Play</>}
-        </button>
-        <button onClick={(e) => e.stopPropagation()} className="px-2 py-1.5 bg-black/30 border border-white/30 text-[11px]">
-          ⏭️
-        </button>
-      </div>
+      <TileControls {...props} items={mediaItems({ playing, setPlaying, onStep: step })} />
     </Frame>
   );
 }
 
 // ---------------------------------------------------------------- video
 
-function VideoTile({ app, hovered, onQuick, Icon }) {
+function VideoTile(props) {
+  const { app, onQuick, Icon } = props;
+  const { item: { title, duration }, at, playing, setPlaying, step } = useChannel('video');
+  const time = `${clockTime(at)} / ${clockTime(duration)}`;
+  const progress = `${Math.round((at / duration) * 100)}%`;
+  const { lines, live, short } = viewOf(props);
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold">{app.title}</div>
           <div className="text-white/90 text-[10px] mt-1">
-            <div className="font-medium truncate">Nature Documentary</div>
-            <div className="text-white/70">⏱️ 23:45 / 45:00</div>
+            <div className="font-medium truncate">{title}</div>
+            {lines > 1 && <div className="text-white/70 truncate">⏱️ {time}{playing ? ' · Playing' : ''}</div>}
           </div>
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
       <div className="space-y-1">
-        <div className="h-1 bg-black/30 rounded-full overflow-hidden">
-          <div className="h-full bg-white/80" style={{ width: '52%' }} />
-        </div>
-        {hovered && (
-          <motion.div {...REVEAL}>
-            <QuickButton onClick={() => onQuick?.({ action: 'resume', video: 'nature-doc' })}>
-              ▶️ Continue Watching
-            </QuickButton>
-          </motion.div>
+        {!(live && short) && (
+          <div className="h-1 bg-black/30 rounded-full overflow-hidden">
+            <div className="h-full bg-white/80" style={{ width: progress }} />
+          </div>
         )}
+        <TileControls
+          {...props}
+          items={[
+            ...mediaItems({ playing, setPlaying, onStep: step }),
+            { id: 'open', rank: 3, label: 'Continue Watching', icon: <ExternalLink size={11} />, onClick: () => onQuick?.({ action: 'resume', video: 'nature-doc' }) },
+          ]}
+        />
       </div>
+    </Frame>
+  );
+}
+
+// -------------------------------------------------------------- podcast
+
+function PodcastTile(props) {
+  const { app, Icon } = props;
+  const { item: { title: episode }, playing, setPlaying, step } = useChannel('podcast');
+  return (
+    <Frame>
+      <Head>
+        <div className="flex-1 min-w-0">
+          <div className="font-semibold">{app.title}</div>
+          <div className="text-white/70 text-[10px] truncate">{episode}{playing ? ' · Playing' : ''}</div>
+        </div>
+        <Icon className="opacity-90" size={24} />
+      </Head>
+      <TileControls {...props} items={mediaItems({ playing, setPlaying, onStep: step })} />
     </Frame>
   );
 }
 
 // --------------------------------------------------------------- photos
 
-const PHOTO_ICONS = ['📷', '🏖️', '🌄', '🌆', '🎨', '📸', '🖼️', '🎭', '🌅', '🗻'];
-
-/**
- * The face that motivated this registry: it keeps a cycling index, which is
- * only legal now that it is a component in its own right.
- */
-function PhotosTile({ app, hovered }) {
-  const [index, setIndex] = useState(0);
-
-  useEffect(() => {
-    if (!hovered) return undefined;
-    const interval = setInterval(() => {
-      setIndex((prev) => (prev + 1) % PHOTO_ICONS.length);
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [hovered]);
-
+/** Cycle template: full-bleed pictures, the next one pushing up on each update. */
+function PhotosTile(props) {
+  const { app, liveliness } = props;
+  const feed = useTileFeed('photos');
+  const step = useChangeCount(feed.revision);
+  const { lines } = viewOf(props);
   return (
-    <Frame>
-      <Head>
-        <div>
+    <div className="h-full relative flex flex-col justify-end">
+      <CycleArt step={step} liveliness={liveliness} />
+      <div className="relative flex items-end justify-between gap-2">
+        <div className="min-w-0">
           <div className="font-semibold">{app.title}</div>
-          <div className="text-white/70 text-[11px] mt-1">1,234 photos</div>
+          {lines > 1 && <div className="text-white/80 text-[11px] truncate">{(feed.data?.value ?? 1234).toLocaleString('en-US')} photos</div>}
         </div>
-        <Image className="opacity-90" size={24} />
-      </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="grid grid-cols-3 gap-1">
-          {Array.from({ length: 3 }, (_, i) => (
-            <motion.div
-              key={`${i}-${index}`}
-              initial={{ opacity: 0.4 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.4 }}
-              className="aspect-square bg-white/30 grid place-items-center text-[10px]"
-            >
-              {PHOTO_ICONS[(index + i) % PHOTO_ICONS.length]}
-            </motion.div>
-          ))}
-        </motion.div>
-      )}
-    </Frame>
+        <Image className="opacity-90" size={18} />
+      </div>
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------- news
+
+/** Peek template: a picture that scrolls up to its headline and back. */
+function NewsTile(props) {
+  const { app, liveliness } = props;
+  const feed = useTileFeed('news');
+  const beat = useChangeCount(feed.revision);
+  const motionSettings = useMotion();
+  const still = !motionSettings.allows('tileContent') || motionSettings.plain;
+  const headline = feed.data?.headline;
+  // One update scrolls up to read a story, the next back down to a picture.
+  const up = Boolean(headline) && (still || beat % 2 === 1);
+  const inner = { padding: liveliness.padding / liveliness.faceZoom };
+  return (
+    <div className="h-full relative">
+      <PeekPanels
+        up={up}
+        liveliness={liveliness}
+        front={(
+          <>
+            <Scene index={headline ? headline.length : 4} />
+            <Scrim />
+            <div className="absolute inset-0 flex items-end justify-between" style={inner}>
+              <span className="font-semibold">{app.title}</span>
+              <Newspaper className="opacity-90" size={18} />
+            </div>
+          </>
+        )}
+        back={(
+          <div className="h-full flex flex-col justify-between gap-1" style={inner}>
+            <div className="text-[13px] leading-tight font-light line-clamp-3">{headline}</div>
+            <div className="text-[10px] text-white/75 truncate">{app.title} · {feed.data?.sub}</div>
+          </div>
+        )}
+      />
+    </div>
   );
 }
 
 // ----------------------------------------------------------------- maps
 
-function MapsTile({ app, hovered, onQuick, Icon }) {
+function MapsTile(props) {
+  const { app, onQuick, Icon } = props;
+  const { lines, extras } = viewOf(props);
   const hour = new Date().getHours();
   const destination = hour >= 17 ? 'Home' : hour >= 8 ? 'Work' : 'Coffee Shop';
   const eta = hour >= 17 ? '15 min' : hour >= 8 ? '12 min' : '5 min';
@@ -369,31 +606,30 @@ function MapsTile({ app, hovered, onQuick, Icon }) {
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold">{app.title}</div>
           <div className="text-white/90 text-[10px] mt-1">
-            <div className="font-medium">📍 {destination}</div>
-            <div className="text-white/70">🚗 {eta} via Market St</div>
+            <div className="font-medium truncate">📍 {destination}</div>
+            {lines > 1 && <div className="text-white/70 truncate">🚗 {eta} via Market St</div>}
           </div>
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <Hint>Traffic: Light</Hint>
-          <QuickButton onClick={() => onQuick?.({ action: 'navigate', destination })}>
-            🗺️ Start Navigation
-          </QuickButton>
-        </motion.div>
-      )}
+      {extras && <Hint>Traffic: Light</Hint>}
+      <TileControls
+        {...props}
+        items={[{ id: 'go', label: 'Start Navigation', text: 'Start Navigation', icon: <Navigation size={11} />, onClick: () => onQuick?.({ action: 'navigate', destination }) }]}
+      />
     </Frame>
   );
 }
 
 // --------------------------------------------------------------- weather
 
-function WeatherTile({ app }) {
+function WeatherTile(props) {
+  const { app } = props;
   const feed = useTileFeed('weather');
+  const { lines, extras } = viewOf(props);
   const temp = feed.data?.value ?? 72;
   const condition = feed.data?.headline ?? 'Partly cloudy';
   return (
@@ -401,17 +637,17 @@ function WeatherTile({ app }) {
       <Head>
         <div>
           <div className="font-semibold">{app.title}</div>
-          <div className="text-white/70 text-[11px] mt-1">{feed.data?.sub ?? 'San Francisco'}</div>
+          {lines > 1 && <div className="text-white/70 text-[11px] mt-1">{feed.data?.sub ?? 'San Francisco'}</div>}
         </div>
         <Cloud className="opacity-90" size={24} />
       </Head>
       <div>
         {/* The temperature rolls in the direction it moved. */}
-        <div className="text-3xl font-bold flex items-baseline">
+        <div className="text-3xl font-bold leading-none flex items-baseline">
           <Roll value={temp} />
           <span>°</span>
         </div>
-        <Flip trigger={condition} className="text-[11px] text-white/80">{condition}</Flip>
+        {extras && <Flip trigger={condition} className="text-[11px] text-white/80">{condition}</Flip>}
       </div>
     </Frame>
   );
@@ -419,8 +655,10 @@ function WeatherTile({ app }) {
 
 // ----------------------------------------------------------------- files
 
-function FilesTile({ app, hovered, Icon }) {
+function FilesTile(props) {
+  const { app, Icon } = props;
   const feed = useTileFeed('files');
+  const { short } = viewOf(props);
   return (
     <Frame>
       <Head>
@@ -432,11 +670,11 @@ function FilesTile({ app, hovered, Icon }) {
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
+      {!short && props.liveliness.tier >= 2 && (
+        <div className="space-y-1">
           <div className="text-[9px] text-white/80 bg-black/20 px-2 py-1 truncate">📄 Project.docx</div>
           <div className="text-[9px] text-white/80 bg-black/20 px-2 py-1 truncate">📊 Report.xlsx</div>
-        </motion.div>
+        </div>
       )}
     </Frame>
   );
@@ -444,11 +682,13 @@ function FilesTile({ app, hovered, Icon }) {
 
 // -------------------------------------------------------------- terminal
 
-function TerminalTile({ app, hovered, onQuick, Icon }) {
+function TerminalTile(props) {
+  const { app, onQuick, Icon } = props;
+  const { extras } = viewOf(props);
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold">{app.title}</div>
           <div className="text-white/90 text-[9px] mt-1 font-mono bg-black/20 px-1 py-0.5 truncate">
             $ npm run dev
@@ -456,21 +696,19 @@ function TerminalTile({ app, hovered, onQuick, Icon }) {
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <Hint mono>✓ Exit code: 0</Hint>
-          <QuickButton onClick={() => onQuick?.({ action: 'rerun', command: 'npm run dev' })}>
-            🔄 Re-run Command
-          </QuickButton>
-        </motion.div>
-      )}
+      {extras && <Hint mono>✓ Exit code: 0</Hint>}
+      <TileControls
+        {...props}
+        items={[{ id: 'rerun', label: 'Re-run Command', text: 'Re-run Command', spin: true, icon: <RefreshCw size={11} />, onClick: () => onQuick?.({ action: 'rerun', command: 'npm run dev' }) }]}
+      />
     </Frame>
   );
 }
 
 // --------------------------------------------------------------- browser
 
-function BrowserTile({ app, hovered, onQuick, Icon }) {
+function BrowserTile(props) {
+  const { app, onQuick, Icon } = props;
   return (
     <Frame>
       <Head>
@@ -480,99 +718,99 @@ function BrowserTile({ app, hovered, onQuick, Icon }) {
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="flex gap-1">
-          <QuickButton onClick={() => onQuick?.({ url: 'https://www.msn.com' })} className="flex-1">MSN</QuickButton>
-          <QuickButton onClick={() => onQuick?.({ url: 'https://news.google.com' })} className="flex-1">News</QuickButton>
-        </motion.div>
-      )}
+      <TileControls
+        {...props}
+        items={[
+          { id: 'msn', label: 'MSN', text: 'MSN', icon: <Globe size={11} />, onClick: () => onQuick?.({ url: 'https://www.msn.com' }) },
+          { id: 'news', label: 'News', text: 'News', icon: <Newspaper size={11} />, onClick: () => onQuick?.({ url: 'https://news.google.com' }) },
+        ]}
+      />
     </Frame>
   );
 }
 
 // ------------------------------------------------------------------ code
 
-function CodeTile({ app, hovered, onQuick, Icon }) {
+function CodeTile(props) {
+  const { app, onQuick, Icon } = props;
+  const { lines } = viewOf(props);
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold">{app.title}</div>
           <div className="text-white/90 text-[9px] mt-1 space-y-0.5">
             <div className="font-mono bg-black/20 px-1 py-0.5 truncate">📄 App.jsx:142</div>
-            <div className="font-mono bg-black/20 px-1 py-0.5 truncate text-white/70">📄 utils.js:56</div>
+            {lines > 1 && <div className="font-mono bg-black/20 px-1 py-0.5 truncate text-white/70">📄 utils.js:56</div>}
           </div>
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL}>
-          <QuickButton onClick={() => onQuick?.({ action: 'openRecent', file: 'App.jsx' })}>
-            📝 Open Recent
-          </QuickButton>
-        </motion.div>
-      )}
+      <TileControls
+        {...props}
+        items={[{ id: 'recent', label: 'Open Recent', text: 'Open Recent', icon: <FileCode size={11} />, onClick: () => onQuick?.({ action: 'openRecent', file: 'App.jsx' }) }]}
+      />
     </Frame>
   );
 }
 
 // ------------------------------------------------------------------- pdf
 
-function PdfTile({ app, hovered, onQuick, Icon }) {
+function PdfTile(props) {
+  const { app, onQuick, Icon } = props;
+  const { lines, extras } = viewOf(props);
   return (
     <Frame>
       <Head>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <div className="font-semibold">{app.title}</div>
           <div className="text-white/90 text-[10px] mt-1">
             <div className="font-medium truncate">Q3 Report.pdf</div>
-            <div className="text-white/70">📄 Page 12 of 24</div>
+            {lines > 1 && <div className="text-white/70 truncate">📄 Page 12 of 24</div>}
           </div>
         </div>
         <Icon className="opacity-90" size={24} />
       </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="space-y-1">
-          <div className="h-1 bg-black/30 rounded-full overflow-hidden">
-            <div className="h-full bg-white/80" style={{ width: '50%' }} />
-          </div>
-          <QuickButton onClick={() => onQuick?.({ action: 'continue', file: 'Q3-report.pdf', page: 12 })}>
-            📖 Continue Reading
-          </QuickButton>
-        </motion.div>
+      {extras && (
+        <div className="h-1 bg-black/30 rounded-full overflow-hidden">
+          <div className="h-full bg-white/80" style={{ width: '50%' }} />
+        </div>
       )}
+      <TileControls
+        {...props}
+        items={[{ id: 'continue', label: 'Continue Reading', text: 'Continue Reading', icon: <BookOpen size={11} />, onClick: () => onQuick?.({ action: 'continue', file: 'Q3-report.pdf', page: 12 }) }]}
+      />
     </Frame>
   );
 }
 
 // -------------------------------------------------------------- contacts
 
-function ContactsTile({ app, hovered, onQuick, Icon }) {
+function ContactsTile(props) {
+  const { app, onQuick, Icon, liveliness } = props;
+  const feed = useTileFeed('contacts');
+  const step = useChangeCount(feed.revision);
+  const { live } = viewOf(props);
+  const edge = liveliness.padding / liveliness.faceZoom;
   return (
-    <Frame>
-      <Head>
-        <div className="flex-1">
-          <div className="font-semibold">{app.title}</div>
-          <div className="text-white/90 text-[10px] mt-1 space-y-0.5">
-            <div className="flex items-center gap-1">
-              <div className="w-4 h-4 bg-white/30 rounded-full grid place-items-center text-[8px]">SJ</div>
-              <span className="text-white/90">Sarah Johnson</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <div className="w-4 h-4 bg-white/30 rounded-full grid place-items-center text-[8px]">MC</div>
-              <span className="text-white/70">Mike Chen</span>
-            </div>
-          </div>
+    <div className="h-full relative flex flex-col justify-end">
+      <Mosaic step={step} liveliness={liveliness} />
+      {/* A solid strip, so controls never sit on top of the initials. */}
+      <div className={`relative flex flex-col gap-1 ${app.color}`} style={{ margin: `0 -${edge}px -${edge}px`, padding: `4px ${edge}px ${edge}px` }}>
+        <div className="flex items-center justify-between gap-2">
+          {/* While the controls are up, this says who they call. */}
+          <div className="min-w-0 truncate font-semibold leading-tight">{live ? 'Sarah Johnson' : app.title}</div>
+          <Icon className="opacity-90 shrink-0" size={16} />
         </div>
-        <Icon className="opacity-90" size={24} />
-      </Head>
-      {hovered && (
-        <motion.div {...REVEAL} className="flex gap-1">
-          <QuickButton onClick={() => onQuick?.({ action: 'call', contact: 'Sarah Johnson' })} className="flex-1">📞 Call</QuickButton>
-          <QuickButton onClick={() => onQuick?.({ action: 'message', contact: 'Sarah Johnson' })} className="flex-1">💬 Text</QuickButton>
-        </motion.div>
-      )}
-    </Frame>
+        <TileControls
+          {...props}
+          items={[
+            { id: 'call', label: 'Call', text: 'Call', icon: <Phone size={11} />, onClick: () => onQuick?.({ action: 'call', contact: 'Sarah Johnson' }) },
+            { id: 'text', label: 'Text', text: 'Text', icon: <MessageSquare size={11} />, onClick: () => onQuick?.({ action: 'message', contact: 'Sarah Johnson' }) },
+          ]}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -601,9 +839,10 @@ function TextTile({ app, hovered, Icon }) {
  * here without needing a face of its own, which is what makes the whole board
  * move rather than the eight tiles someone hand-wrote.
  */
-export function DefaultTile({ app, hovered, Icon }) {
+export function DefaultTile({ app, hovered, Icon, liveliness }) {
   const feed = useTileFeed(app.id);
   const value = feed.data?.value;
+  const metric = liveliness.feed.detail === 'metric';
 
   return (
     <>
@@ -614,12 +853,11 @@ export function DefaultTile({ app, hovered, Icon }) {
           <div className="flex items-baseline gap-1">
             <span className="text-xl font-bold leading-none"><Roll value={value} /></span>
             {feed.data.unit && <span className="text-[11px] text-white/70">{feed.data.unit}</span>}
-            <span className="text-[10px] text-white/60 ml-1 truncate">{feed.data.headline}</span>
+            {!metric && <span className="text-[10px] text-white/60 ml-1 truncate">{feed.data.headline}</span>}
           </div>
-        ) : feed.data ? (
-          <LiveLine feed={feed} />
         ) : (
-          <div className="text-white/70 text-[11px]">Tile</div>
+          // Renders nothing for an app with no feed, or none yet.
+          <LiveLine feed={feed} lines={metric ? 1 : 2} />
         )}
       </motion.div>
     </>
@@ -638,7 +876,9 @@ export const TILE_CONTENT = {
   notes: NotesTile,
   music: MusicTile,
   video: VideoTile,
+  podcast: PodcastTile,
   photos: PhotosTile,
+  news: NewsTile,
   maps: MapsTile,
   weather: WeatherTile,
   files: FilesTile,
@@ -654,10 +894,34 @@ export function getTileContent(appId) {
   return TILE_CONTENT[appId] || DefaultTile;
 }
 
+/** The zoomed-out face, iconic template: the icon, and the count beside it. */
+function IconTile({ badge, Icon }) {
+  return (
+    <div className="h-full flex items-center justify-center gap-1.5">
+      <Icon className="opacity-90" size={24} />
+      {badge > 0 && <span className="text-2xl font-light leading-none tabular-nums">{badge}</span>}
+    </div>
+  );
+}
+
 /** Renders the face registered for this app. */
 export function TileContent(props) {
+  if (props.liveliness.level === 'icon') return <IconTile {...props} />;
   const Face = getTileContent(props.app.id);
-  return <Face {...props} />;
+  // Email and Messages set the count by their title; the rest get it in the
+  // corner, where Windows 8 put it, or the top one if that corner is taken.
+  const counted = Face === EmailTile || Face === MessagesTile;
+  const corner = Face === MusicTile || Face === PhotosTile || Face === NewsTile ? 'top-0' : 'bottom-0';
+  return (
+    <>
+      <Face {...props} />
+      {props.badge > 0 && !counted && (
+        <span data-tile-count className={`pointer-events-none absolute ${corner} right-0 text-xs bg-white/30 px-1.5 py-0.5 rounded tabular-nums`}>
+          {props.badge}
+        </span>
+      )}
+    </>
+  );
 }
 
 export default TileContent;
