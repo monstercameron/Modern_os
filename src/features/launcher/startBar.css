@@ -1,0 +1,197 @@
+/*
+ * The start screen's header: one row on the tile grid's margins, every control
+ * the same height, on a fill that nothing behind shows through.
+ *
+ * The bar is deliberately not positioned: the tile grid reaches a few pixels up
+ * into it for the selected tile's ring, which has to paint on top.
+ */
+
+:root {
+  --start-control: 32px;
+}
+@media (pointer: coarse) {
+  :root {
+    --start-control: 40px;
+  }
+}
+
+.start-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px 8px;
+  background-color: var(--theme-background);
+  color: var(--theme-text);
+  font-size: 12px;
+}
+
+/* The flat boxes: the filter and the zoom. */
+.start-filter,
+.start-zoom {
+  display: flex;
+  align-items: center;
+  height: var(--start-control);
+  border: 1px solid var(--theme-border);
+  border-radius: var(--theme-radius-sm);
+  background-color: var(--theme-surface);
+}
+
+.start-filter {
+  flex: 0 1 22rem;
+  min-width: 0;
+  gap: 8px;
+  padding: 0 4px 0 10px;
+  cursor: text;
+}
+.start-filter[data-filtering] {
+  border-color: var(--theme-accent);
+}
+.start-filter input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  outline: none;
+}
+/* The ring goes round the whole box, not the bare field inside it. */
+.start-filter input:focus-visible {
+  outline: none;
+}
+.start-filter:has(input:focus-visible) {
+  outline: 2px solid var(--theme-focus-ring);
+  outline-offset: 1px;
+}
+
+.start-count {
+  flex-shrink: 0;
+  padding-right: 6px;
+  white-space: nowrap;
+  color: var(--theme-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.start-zoom {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.start-zoom button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  align-self: stretch;
+  width: calc(var(--start-control) - 2px);
+}
+.start-zoom button:hover:not(:disabled, [aria-disabled='true']) {
+  background-color: var(--theme-control-hover);
+}
+.start-zoom button:active:not(:disabled, [aria-disabled='true']) {
+  background-color: var(--theme-control-active);
+}
+.start-zoom input[type='range'] {
+  width: 6rem;
+  min-width: 0;
+  height: 100%;
+  margin: 0 4px;
+}
+.start-zoom button[data-zoom-level] {
+  width: 3.25rem;
+  border-left: 1px solid var(--theme-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.start-help {
+  position: relative;
+  flex-shrink: 0;
+}
+/* The ring of the All apps button, so the bar ends the way it begins. */
+.start-help > button {
+  display: grid;
+  width: var(--start-control);
+  height: var(--start-control);
+  place-items: center;
+  border: 2px solid var(--theme-text);
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.start-help > button:hover {
+  background-color: var(--theme-control-hover);
+}
+.start-help > button:active,
+.start-help > button[aria-expanded='true'] {
+  background-color: var(--theme-control-active);
+}
+.start-help > button:focus-visible {
+  outline-offset: 2px;
+}
+
+.start-help-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  /* Over the tiles and the finger or pointer marks drawn on them. */
+  z-index: 30;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 12px 14px;
+  border: 1px solid var(--theme-chrome-border);
+  border-radius: var(--theme-radius-sm);
+  background-color: var(--theme-surface-elevated);
+  box-shadow: var(--theme-shadow);
+}
+.start-help-panel dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  gap: 8px 16px;
+  line-height: 20px;
+}
+.start-help-panel dd {
+  color: var(--theme-text-muted);
+}
+.start-help-panel kbd {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid var(--theme-control-border);
+  border-bottom-width: 2px;
+  border-radius: var(--theme-radius-sm);
+  background-color: var(--theme-control-bg);
+  font: inherit;
+  white-space: nowrap;
+}
+
+/* A phone: the zoom and help take a second row, the zoom filling it. */
+@media (width < 40rem) {
+  .start-bar {
+    flex-wrap: wrap;
+  }
+  .start-filter {
+    flex: 1 1 0;
+  }
+  /* Too wide to share the first row, and just leaves room for the help. */
+  .start-zoom {
+    flex: 1 1 calc(100% - var(--start-control) - 8px);
+    margin-left: 0;
+  }
+  .start-zoom input[type='range'] {
+    flex: 1;
+  }
+}
+
+/* The narrowest phones have room for the placeholder or the count, not both. */
+@media (width < 22rem) {
+  .start-filter:not([data-filtering]) .start-count {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@media (forced-colors: active) {
+  .start-help > button[aria-expanded='true'] {
+    border-color: Highlight;
+  }
+}

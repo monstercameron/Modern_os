@@ -13,7 +13,10 @@ import { store } from '../../kernel/index.js';
 import { useSettings } from '../../hooks/useSettings.jsx';
 import eventBus, { TOPICS } from '../../utils/eventBus.js';
 import { SN } from '../../utils/constants.js';
+import { isRoom, placeLabel } from '../../kernel/rooms.js';
 import * as bsp from '../../kernel/layout/bsp.js';
+import { viewFrame } from '../../kernel/focusView.js';
+import { describeSides } from '../../kernel/focusArrange.js';
 
 /** At most one notification announcement in this long. */
 export const NOTIFY_GAP = 45000;
@@ -45,7 +48,7 @@ export function describeChanges(before, after) {
   const say = (windows, text) => { if (windows.length) said.push(`${list(windows.map((w) => w.t))} ${text}`); };
 
   const sent = where((was, w) => was.ws !== w.ws);
-  for (const w of sent) said.push(`${w.t} moved to workspace ${w.ws}`);
+  for (const w of sent) said.push(`${w.t} moved to ${placeLabel(after.windows, w.ws)}`);
   const stayed = (test) => where((was, w) => was.ws === w.ws && test(was, w));
   say(stayed((was, w) => !was.m && w.m), 'hidden');
   say(stayed((was, w) => was.m && !w.m), 'restored');
@@ -66,7 +69,32 @@ export function describeChanges(before, after) {
 
   if (before.workspaces.current !== current && !sent.length) {
     const here = after.windows.filter((w) => w.ws === current && !w.m).map((w) => w.t);
-    said.push(`Workspace ${current}: ${here.length ? here.join(', ') : 'empty'}`);
+    const name = isRoom(current) ? `Inside ${placeLabel(after.windows, current)}` : `Workspace ${current}`;
+    said.push(`${name}: ${here.length ? here.join(', ') : 'empty'}`);
+  }
+
+  const viewing = (state) => !!state.focusViews?.[state.workspaces.current];
+  if (before.workspaces.current === current && viewing(before) !== viewing(after)) {
+    said.push(`Focus view ${viewing(after) ? 'on' : 'off'}`);
+  }
+
+  const middle = (state) => state.focusViews?.[current]?.centre;
+  if (middle(before) && middle(after) && before.workspaces.current === current) {
+    const slots = (state) => bsp.ids(middle(state));
+    const [was, is] = [slots(before), slots(after)];
+    const title = (id) => after.windows.find((w) => w.id === id)?.t;
+    // A change of size is the news; a trade of places moves focus, which says it.
+    if (is.length > was.length) say(is.filter((id) => !was.includes(id)).map((id) => ({ t: title(id) })), 'added to the center');
+    if (is.length < was.length) {
+      say(was.filter((id) => !is.includes(id) && title(id)).map((id) => ({ t: title(id) })), 'sent to the ring');
+    }
+  }
+
+  // Small tiles put on other sides of the focus view.
+  const [was, is] = [before, after].map((state) => state.focusViews?.[current]);
+  if (was && is && was !== is && before.workspaces.current === current) {
+    const title = (id) => after.windows.find((w) => w.id === id)?.t;
+    said.push(...describeSides(was, viewFrame(was, before.env), is, viewFrame(is, after.env), title));
   }
 
   if (before.resizeMode !== after.resizeMode) {

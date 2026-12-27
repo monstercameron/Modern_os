@@ -24,13 +24,16 @@ function storage() {
 
 const keyFor = (slice) => `${NAMESPACE}:v${VERSION}:${slice}`;
 
-/** Read a slice, falling back to `fallback` when absent or unparseable. */
-export function read(slice, fallback = null) {
+/**
+ * Read a slice, falling back to `fallback` when absent or unparseable, or when
+ * it is longer than `maxLength` characters.
+ */
+export function read(slice, fallback = null, { maxLength = Infinity } = {}) {
   const store = storage();
   if (!store) return memoryFallback.has(slice) ? memoryFallback.get(slice) : fallback;
   try {
     const raw = store.getItem(keyFor(slice));
-    if (raw === null) return fallback;
+    if (raw === null || raw.length > maxLength) return fallback;
     return JSON.parse(raw);
   } catch {
     return fallback;

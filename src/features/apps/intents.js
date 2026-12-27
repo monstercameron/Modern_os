@@ -5,8 +5,9 @@
  * is already open, minimised on another workspace or not running at all. The
  * request waits here until the app is on screen to take it.
  */
-import { useEffect, useRef } from 'react';
+import { useContext, useEffect, useRef } from 'react';
 import { goToApp } from '../notifications/notifications.js';
+import { Miniature } from '../../components/miniature.js';
 
 /** Requests that are really another app's job. */
 const ROUTES = { 'contacts:message': 'messages' };
@@ -26,8 +27,10 @@ export const clearIntents = () => pending.clear();
 
 export function useIntent(appId, handler) {
   const latest = useRef(handler);
+  const pictured = useContext(Miniature);
   useEffect(() => { latest.current = handler; });
   useEffect(() => {
+    if (pictured) return undefined;
     const take = () => {
       if (!pending.has(appId)) return;
       const intent = pending.get(appId);
@@ -37,5 +40,5 @@ export function useIntent(appId, handler) {
     listeners.add(take);
     take();
     return () => { listeners.delete(take); };
-  }, [appId]);
+  }, [appId, pictured]);
 }

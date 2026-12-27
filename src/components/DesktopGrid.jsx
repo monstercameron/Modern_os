@@ -1,12 +1,11 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, Minus, Plus, Search, X } from 'lucide-react';
-import { RoundButton } from '../features/launcher/AppList.jsx';
+import { StartBar } from '../features/launcher/StartBar.jsx';
 import { Tile } from './Tile.jsx';
 import { ContextMenu } from './ContextMenu.jsx';
 import { CursorGlyph } from './CursorGlyph.jsx';
 import { useContextMenu } from '../hooks/useContextMenu.js';
 import { useGridNavigation } from '../hooks/useGridNavigation.js';
-import { useTileZoom, MIN_ZOOM, MAX_ZOOM, ZOOM_STEP } from '../hooks/useTileZoom.js';
+import { useTileZoom, ZOOM_STEP } from '../hooks/useTileZoom.js';
 import { useTileDrag } from '../hooks/useTileDrag.js';
 import { DragOverlay } from './DragOverlay.jsx';
 import * as boards from '../features/tiles/tileBoard.js';
@@ -15,6 +14,13 @@ import { CONTEXT_TYPES, MENU_ACTIONS } from '../utils/contextMenuStateMachine.js
 import eventBus, { TOPICS } from '../utils/eventBus.js';
 import { createDesktopFolder } from '../features/apps/filesModel.js';
 import { runQuickAction } from '../features/apps/intents.js';
+import { store } from '../kernel/index.js';
+import { LayoutTile } from '../features/layouts/LayoutTile.jsx';
+import { askSave, hasSomethingToSave, openSaved } from '../features/layouts/layoutCommands.js';
+import { useSavedLayouts } from '../features/layouts/savedLayouts.js';
+import { keepsOpen } from '../features/launcher/keepOpen.js';
+import { askAdd } from '../features/snapshots/snapshotCommands.js';
+import { usePlaceHold, pickPlace } from '../features/wm/placeDrag.js';
 
 /** Topic the launcher-scope pan bindings publish on. */
 export const LAUNCHER_PAN = 'launcher.pan';
@@ -81,40 +87,78 @@ export const DesktopGrid = memo(function DesktopGrid({
         // Made in the Files app's Desktop folder, which then shows it.
         runQuickAction('files', { action: 'reveal', path: 'desktop', name: createDesktopFolder() });
         break;
+      case MENU_ACTIONS.SAVE_LAYOUT:
+        askSave();
+        break;
+      case MENU_ACTIONS.ADD_SNAPSHOT:
+        askAdd();
+        break;
       default:
         break;
     }
   }, []);
 
+  // Saved layouts are tiles too, after the manner of the apps.
+  const layouts = useSavedLayouts();
+  const layoutTiles = useMemo(() => layouts.map((entry) => ({
+    id: `layout:${entry.id}`,
+    title: entry.name,
+    layout: entry,
+    size: 'col-span-1 row-span-1',
+    color: 'bg-slate-800',
+  })), [layouts]);
+  const tiles = useMemo(() => [...layoutTiles, ...apps], [layoutTiles, apps]);
+
   /** Filter on title and id, so "calc" and "taskmgr" both work. */
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return apps;
-    return apps.filter((a) => a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q));
-  }, [apps, query]);
+    if (!q) return tiles;
+    // A layout's id means nothing to anyone; only its name is matched.
+    return tiles.filter((a) => a.title.toLowerCase().includes(q) || (!a.layout && a.id.toLowerCase().includes(q)));
+  }, [tiles, query]);
 
-  // The board's order, persisted so it survives reopening.
-  const [layout, setLayout] = useState(() => boards.reconcile(read('tileBoard'), apps.map((a) => a.id)));
-  useEffect(() => { write('tileBoard', layout); }, [layout]);
+  // The board's order, persisted so it survives reopening. Layouts lead it.
+  const arrange = useCallback((saved) => boards.reconcile(
+    saved, apps.map((a) => a.id), layoutTiles.map((a) => a.id),
+  ), [apps, layoutTiles]);
+  const [order, setOrder] = useState(() => arrange(read('tileBoard')));
+  useEffect(() => { write('tileBoard', order); }, [order]);
 
-  /* What the grid draws: the apps in board order, or just the matches. */
+  /* What the grid draws: the tiles in board order, or just the matches. */
   const shownApps = useMemo(() => {
-    const byId = new Map(apps.map((a) => [a.id, a]));
+    const byId = new Map(tiles.map((a) => [a.id, a]));
     const matches = query.trim() ? new Set(visible.map((a) => a.id)) : byId;
-    return layout.filter((id) => matches.has(id)).map((id) => byId.get(id));
-  }, [apps, layout, query, visible]);
+    return arrange(order).filter((id) => matches.has(id)).map((id) => byId.get(id));
+  }, [tiles, arrange, order, query, visible]);
 
   const sizeOf = useCallback(
-    (appId) => tileSizes[appId] || apps.find((a) => a.id === appId)?.size,
-    [apps, tileSizes],
+    (appId) => tileSizes[appId] || tiles.find((a) => a.id === appId)?.size,
+    [tiles, tileSizes],
   );
+
+  // Holding a tile places it on the desktop; moving first reorders (below).
+  const itemFor = useCallback((id) => {
+    const tile = tiles.find((a) => a.id === id);
+    if (!tile) return null;
+    return tile.layout ? { kind: 'layout', entry: tile.layout } : { kind: 'app', app: tile };
+  }, [tiles]);
+  usePlaceHold(scrollRef, itemFor);
 
   const drag = useTileDrag(gridRef, {
     enabled: !query.trim(),
-    onReorder: (from, to, side) => setLayout((current) => boards.move(current, from, to, side)),
+    onReorder: (from, to, side) => setOrder((current) => boards.move(arrange(current), from, to, side)),
   });
 
-  const activate = useCallback((app) => {
+  const activate = useCallback((app, _index, e) => {
+    const keepOpen = keepsOpen(e);
+    if (app.layout) {
+      openSaved(app.layout.id, { keepOpen });
+      return;
+    }
+    if (keepOpen) {
+      onOpen(app, { keepOpen });
+      return;
+    }
     const el = gridRef.current?.querySelector(`[data-tile="${app.id}"]`);
     const rect = el?.getBoundingClientRect();
     onOpen(app, rect ? { tilePosition: { x: rect.left, y: rect.top, w: rect.width, h: rect.height } } : {});
@@ -189,9 +233,29 @@ export const DesktopGrid = memo(function DesktopGrid({
    * Escape clears it before the launcher itself closes.
    */
   const onKeyDown = useCallback((e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    // Arrows, Enter and Space belong to a focused zoom control, not the board.
-    if (e.key !== 'Escape' && e.target.closest?.('[data-zoom-controls], [data-tile-control], [data-round-button], [data-edit-overlay]')) return;
+    // Ctrl+Enter (Cmd on a Mac) opens and stays: a tile, or the filter's first.
+    const stay = e.key === 'Enter' && keepsOpen(e) && !e.altKey;
+    if (!stay && (e.ctrlKey || e.metaKey || e.altKey)) return;
+    // Arrows, Enter and Space belong to a focused control, not the board.
+    if (e.key !== 'Escape' && e.target.closest?.('[data-zoom-controls], [data-start-help], [data-tile-control], [data-round-button], [data-edit-overlay]')) return;
+
+    if (stay) {
+      // Also keeps a focused button from clicking itself. A held key is one launch.
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) handleKey(e);
+      return;
+    }
+
+    // Shift+Enter places the chosen tile in the layout, as holding it does.
+    if (e.key === 'Enter' && e.shiftKey && !tileEditMode) {
+      const chosen = shownApps[Math.max(0, activeIndex)];
+      if (!chosen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) pickPlace(itemFor(chosen.id), gridRef.current?.querySelector(`[data-tile="${chosen.id}"]`));
+      return;
+    }
 
     // Escape leaves tile resizing before it does anything to the start screen.
     if (e.key === 'Escape' && tileEditMode) {
@@ -235,13 +299,13 @@ export const DesktopGrid = memo(function DesktopGrid({
       setQuery((q) => q + e.key);
       searchRef.current?.focus();
     }
-  }, [handleKey, query, reset, pan, tileEditMode]);
+  }, [handleKey, query, reset, pan, tileEditMode, shownApps, activeIndex, itemFor]);
 
   return (
     <div
       ref={scrollRef}
       className="absolute inset-0 flex flex-col outline-none"
-      onContextMenu={(e) => handleDesktopContextMenu(e)}
+      onContextMenu={(e) => handleDesktopContextMenu(e, { canSaveLayout: hasSomethingToSave(store.getState()) })}
       onKeyDown={onKeyDown}
       tabIndex={-1}
       data-launcher-grid
@@ -249,97 +313,21 @@ export const DesktopGrid = memo(function DesktopGrid({
       aria-label="Start screen"
     >
       <span className="sr-only" role="status">
-        {query ? `${visible.length} ${visible.length === 1 ? 'app matches' : 'apps match'}` : ''}
+        {query ? `${visible.length} ${visible.some((a) => a.layout)
+          ? (visible.length === 1 ? 'tile matches' : 'tiles match')
+          : (visible.length === 1 ? 'app matches' : 'apps match')}` : ''}
       </span>
-      {/* Search bar. Always present so the affordance is visible, but it does
-          not need focus for typing to reach it. */}
-      <div className="shrink-0 px-4 pt-3 pb-2 flex items-center gap-2">
-        {onShowAll && <RoundButton icon={<ArrowDown size={14} />} label="All apps" onClick={onShowAll} />}
-        <div
-          data-filter-box
-          className="flex items-center gap-2 px-2.5 py-1.5 border w-full max-w-xs"
-          style={{
-            borderColor: query ? 'var(--theme-accent)' : 'var(--theme-border)',
-            backgroundColor: 'var(--theme-surface)',
-            borderRadius: 'var(--theme-radius-sm)',
-          }}
-        >
-          <Search size={13} style={{ color: 'var(--theme-text-muted)' }} />
-          <input
-            ref={searchRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type to filter apps"
-            aria-label="Filter apps"
-            spellCheck={false}
-            className="bg-transparent outline-none text-[12px] w-full"
-            style={{ color: 'var(--theme-text)' }}
-          />
-          {query && (
-            <button onClick={() => { setQuery(''); reset(); }} aria-label="Clear filter">
-              <X size={12} style={{ color: 'var(--theme-text-muted)' }} />
-            </button>
-          )}
-        </div>
-        <span className="text-[11px] min-w-0 truncate" style={{ color: 'var(--theme-text-muted)' }}>
-          {query ? `${visible.length} of ${apps.length}` : `${apps.length} apps`}
-          <span className="ml-2 app-hide-sm">· arrows to move, Enter to open, PageUp/PageDown to pan</span>
-        </span>
-        <div
-          data-zoom-controls
-          role="group"
-          aria-label="Tile zoom"
-          className="ml-auto shrink-0 flex items-center gap-1 px-1 py-1 border"
-          style={{
-            borderColor: 'var(--theme-border)',
-            backgroundColor: 'var(--theme-surface)',
-            borderRadius: 'var(--theme-radius-sm)',
-            color: 'var(--theme-text)',
-          }}
-        >
-          <button
-            type="button"
-            className="p-1 cursor-zoom-out disabled:cursor-not-allowed disabled:opacity-40"
-            onClick={() => stepZoom(-1)}
-            disabled={zoom <= MIN_ZOOM}
-            aria-label="Zoom out"
-          >
-            <Minus size={12} />
-          </button>
-          <input
-            type="range"
-            className="w-24 cursor-ew-resize"
-            min={MIN_ZOOM}
-            max={MAX_ZOOM}
-            step={0.05}
-            value={zoom}
-            onChange={(e) => setZoom(Number(e.target.value))}
-            aria-label="Tile zoom level"
-            aria-valuetext={`${Math.round(zoom * 100)}%`}
-            style={{ accentColor: 'var(--theme-accent)' }}
-          />
-          <button
-            type="button"
-            className="p-1 cursor-zoom-in disabled:cursor-not-allowed disabled:opacity-40"
-            onClick={() => stepZoom(1)}
-            disabled={zoom >= MAX_ZOOM}
-            aria-label="Zoom in"
-          >
-            <Plus size={12} />
-          </button>
-          <button
-            type="button"
-            // At 100% there is nothing to reset. Not “disabled”, which would drop keyboard focus.
-            className={`w-11 text-[11px] tabular-nums ${zoom === 1 ? 'cursor-default' : 'cursor-pointer'}`}
-            aria-disabled={zoom === 1 || undefined}
-            onClick={() => stepZoom(0)}
-            aria-label="Reset zoom to 100%"
-            title="Reset zoom"
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-        </div>
-      </div>
+      <StartBar
+        query={query}
+        onQuery={setQuery}
+        onClear={() => { setQuery(''); reset(); }}
+        inputRef={searchRef}
+        count={query ? `${visible.length} of ${tiles.length}` : `${apps.length} apps`}
+        zoom={zoom}
+        onZoom={setZoom}
+        onStep={stepZoom}
+        onShowAll={onShowAll}
+      />
 
       {visible.length === 0 ? (
         <div className="flex-1 grid place-items-center">
@@ -374,6 +362,19 @@ export const DesktopGrid = memo(function DesktopGrid({
         >
           {shownApps.map((app, i) => {
             const size = sizeOf(app.id);
+            if (app.layout) {
+              return (
+                <LayoutTile
+                  key={app.id}
+                  item={app}
+                  zoom={zoom}
+                  dragging={drag?.from === app.id}
+                  focused={i === activeIndex}
+                  tabbable={i === Math.max(0, activeIndex)}
+                  onFocusRequest={() => select(i)}
+                />
+              );
+            }
             return (
               <Tile
                 key={app.id}

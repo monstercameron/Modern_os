@@ -1,11 +1,19 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Terminal as TerminalIcon, X, CornerDownLeft } from 'lucide-react';
 import { useMotion } from '../../hooks/useMotion.js';
 import { useWindowKeys } from '../../hooks/useWindowKeys.js';
+import { WindowControlButton } from '../../components/WindowControls.jsx';
 import eventBus from '../../utils/eventBus.js';
 import { APP_CONSOLE_OPEN, APP_CONSOLE_ASK } from '../agent/desktopAgent.js';
 import { useDrawerResize } from './useDrawerResize.js';
+import { ConsoleDockToggle } from './ConsoleDockToggle.jsx';
+import { ConsoleTabStrip } from './ConsoleTabStrip.jsx';
+import { useConsoleTabs, remember, recall } from './useConsoleTabs.js';
+import { useWindowField } from '../session/appState.js';
+import { uid } from '../../utils/constants.js';
+import { store } from '../../kernel/index.js';
+import { Miniature } from '../../components/miniature.js';
 
 /**
  * The in-app console.
@@ -17,10 +25,15 @@ import { useDrawerResize } from './useDrawerResize.js';
  *
  * The point is not to emulate a terminal. It is to give every app one text
  * surface that can explain itself and act on what it is showing.
+ *
+ * Like a terminal it has tabs (useConsoleTabs), each a conversation of its own.
+ *
+ * It docks below the app or beside it, so it takes the app as its children and
+ * lays the two out together.
  */
 
-let idCounter = 0;
-const nextId = () => `msg-${++idCounter}`;
+// Unique across reloads too: a restored transcript keeps its ids.
+const nextId = () => `msg-${uid()}`;
 
 /** Commands every app answers, so the console is never empty-handed. */
 function baseCommands({ appTitle, suggestions }) {
@@ -31,6 +44,7 @@ function baseCommands({ appTitle, suggestions }) {
         `  /help      this list\n` +
         `  /clear     clear the transcript\n` +
         `  /about     what this app is for\n` +
+        `\nUp and Down bring back what you asked in this tab.\n` +
         (suggestions?.length ? `\nTry: ${suggestions.map((s) => `"${s}"`).join(', ')}` : ''),
     }),
     about: () => ({
@@ -49,18 +63,32 @@ export function AppConsole({
   intro,
   suggestions = [],
   handler,
+  children,
 }) {
-  const [open, setOpen] = useState(false);
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [messages, setMessages] = useState([]);
+  const [open, setOpen] = useWindowField('console.open', false);
+  const {
+    tabs, active, update: updateTab, select: selectTab, add: newTab, close: dropTab,
+  } = useConsoleTabs();
+  const { input, busy } = active;
+  // Which side the transcript slides in from after a change of tab.
+  const [turn, setTurn] = useState(null);
+  // Where each tab's transcript was left, unless that was the end.
+  const leftAt = useRef(new Map());
+  const tabUid = useId();
+  const tabId = (id) => `${tabUid}-tab-${id}`;
+  const panelId = `${tabUid}-panel`;
   const inputRef = useRef(null);
   // Lets the event subscription call the latest submit without re-subscribing.
   const submitRef = useRef(null);
   const scrollRef = useRef(null);
   const motionSettings = useMotion();
-  const resize = useDrawerResize(`consoleHeight:${appId}`, open);
+  const resize = useDrawerResize(appId, open);
+  const { side } = resize;
   const hintRef = useRef(null);
+  // The drawer slides open and shut, but changes sides at once.
+  const drawnSide = useRef(side);
+  const changedSides = drawnSide.current !== side;
+  useEffect(() => { drawnSide.current = side; });
 
   /*
    * On close the keyboard goes back where it came from, and the drawer stops
@@ -119,7 +147,9 @@ export function AppConsole({
    * knowing who asked — $mod+` opens the focused app's agent, and the global
    * agent forwards "ask <app> ..." here.
    */
+  const pictured = useContext(Miniature);
   useEffect(() => {
+    if (pictured) return undefined;
     const offOpen = eventBus.subscribe(APP_CONSOLE_OPEN, (data) => {
       if (data?.appId === appId) setOpen(true);
     });
@@ -130,43 +160,64 @@ export function AppConsole({
       setTimeout(() => submitRef.current?.(data.text), 60);
     });
     return () => { offOpen(); offAsk(); };
-  }, [appId]);
+  }, [appId, setOpen, pictured]);
 
+  // Opening takes the keyboard; a window that comes back with it open does not.
+  const wasOpen = useRef(open);
   useEffect(() => {
-    if (open) {
-      inputRef.current?.focus();
-      if (messages.length === 0) {
-        setMessages([{
-          id: nextId(),
-          from: 'app',
-          text: intro || `${appTitle} console. Ask a question, or type /help.`,
-        }]);
-      }
-    }
-  }, [open, intro, appTitle, messages.length]);
+    if (!open) setTurn(null);
+    else if (!wasOpen.current) inputRef.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
 
+  // Every tab opens on the app's introduction.
+  const messages = [
+    { id: 'intro', from: 'app', text: intro || `${appTitle} console. Ask a question, or type /help.` },
+    ...active.messages,
+  ];
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = leftAt.current.get(active.id) ?? el.scrollHeight;
+  }, [open, active.id, active.messages, active.busy]);
+
+  // Changing sides or size can move the reader's place, or the end; keep it.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, busy]);
+    if (!open || !el) return undefined;
+    const observer = new ResizeObserver(() => {
+      el.scrollTop = leftAt.current.get(active.id) ?? el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, active.id]);
 
-  const say = useCallback((from, text) => {
-    setMessages((prev) => [...prev, { id: nextId(), from, text }]);
-  }, []);
-
-  const submit = useCallback(async (raw) => {
+  const submit = async (raw) => {
     const value = raw.trim();
-    if (!value || busy) return;
+    if (!value || active.busy) return;
+    // The reply goes to the tab that asked, whichever is showing by then.
+    const { id } = active;
+    const say = (from, text) => {
+      const message = { id: nextId(), from, text };
+      leftAt.current.delete(id);
+      updateTab(id, (tab) => ({ messages: [...tab.messages, message] }));
+    };
 
     say('user', value);
-    setInput('');
+    updateTab(id, (tab) => ({
+      ...remember(tab, value),
+      title: tab.title ?? value,
+      // A suggestion, or a question sent from elsewhere, leaves the draft be.
+      input: tab.input.trim() === value ? '' : tab.input,
+    }));
     // A suggestion or the send button is about to disappear or be disabled.
     inputRef.current?.focus({ preventScroll: true });
 
     const commands = baseCommands({ appTitle, suggestions });
 
     if (value === '/clear') {
-      setMessages([]);
+      // With nothing left to name it after, the tab is new again.
+      updateTab(id, () => ({ messages: [], title: null }));
       return;
     }
     if (value.startsWith('/')) {
@@ -177,7 +228,7 @@ export function AppConsole({
       }
     }
 
-    setBusy(true);
+    updateTab(id, () => ({ busy: true }));
     try {
       // The app's own handler gets first refusal.
       const reply = handler ? await handler(value, { appId }) : null;
@@ -191,14 +242,230 @@ export function AppConsole({
     } catch (err) {
       say('app', `That failed: ${err?.message || 'unknown error'}`);
     } finally {
-      setBusy(false);
+      updateTab(id, () => ({ busy: false }));
     }
-  }, [busy, say, handler, appId, appTitle, suggestions]);
+  };
 
-  useEffect(() => { submitRef.current = submit; }, [submit]);
+  useEffect(() => { submitRef.current = submit; });
+
+  const focusPrompt = () => {
+    const field = inputRef.current;
+    field?.focus({ preventScroll: true });
+    field?.setSelectionRange(field.value.length, field.value.length);
+  };
+
+  const showTab = (id) => {
+    if (id === active.id) return;
+    const at = (which) => tabs.findIndex((t) => t.id === which);
+    setTurn(at(id) > at(active.id) ? 'forward' : 'back');
+    selectTab(id);
+  };
+
+  const pickTab = (id) => { showTab(id); focusPrompt(); };
+
+  const addTab = () => { setTurn('forward'); newTab(); focusPrompt(); };
+
+  const closeTab = (id, byKey) => {
+    if (id === active.id) setTurn(tabs.at(-1).id === id ? 'back' : 'forward');
+    // The last one takes the drawer with it, and the keyboard goes back.
+    if (tabs.length === 1) setOpen(false);
+    else if (!byKey) focusPrompt();
+    leftAt.current.delete(id);
+    dropTab(id);
+  };
+
+  // Up and Down step through what this tab has been asked, as in a shell.
+  const onHistoryKey = (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing
+      || store.getState().resizeMode) return;
+    e.preventDefault();
+    const step = recall(active, e.key === 'ArrowUp' ? -1 : 1);
+    if (step) updateTab(active.id, () => step);
+  };
 
   return (
     <>
+      {/* The same elements in either layout, so changing it remounts nothing. */}
+      <div
+        ref={resize.splitRef}
+        data-console-split={side ? 'side' : 'bottom'}
+        className={`flex min-h-0 flex-1 ${side ? 'flex-row' : 'flex-col'}`}
+      >
+        {/* Beside the console the app is narrower than its frame, and lays
+            itself out for the width it actually has. */}
+        <div
+          data-console-app
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+          style={side ? { containerType: 'inline-size' } : undefined}
+        >
+          {children}
+        </div>
+
+        <AnimatePresence initial={false}>
+          {open && (
+            <motion.div
+              key="console"
+              data-app-console={appId}
+              className={`relative shrink-0 flex flex-col overflow-hidden ${side ? 'border-l' : 'border-t'}`}
+              style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-surface-alt)' }}
+              // Both dimensions every time: one left over from the other
+              // layout would stick.
+              initial={side ? { width: 0, height: 'auto', opacity: 0 } : { width: 'auto', height: 0, opacity: 0 }}
+              animate={side
+                ? { width: resize.size, height: 'auto', opacity: 1 }
+                : { width: 'auto', height: resize.size, opacity: 1 }}
+              exit={{ ...(side ? { width: 0 } : { height: 0 }), opacity: 0, transition: motionSettings.tween('fast') }}
+              // A drag has to track the pointer, not chase it.
+              transition={resize.dragging || changedSides ? { duration: 0 } : motionSettings.tween('fast')}
+            >
+              <div
+                {...resize.handleProps}
+                // Beside the app it lies over the console's side padding, so
+                // the rules across the console still reach the divider.
+                className={`group flex shrink-0 touch-none select-none items-center justify-center ${
+                  side ? 'absolute inset-y-0 left-0 z-10 w-[9px] cursor-ew-resize' : 'h-[9px] cursor-ns-resize'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none bg-[var(--theme-text-muted)] opacity-40 group-focus-visible:bg-[var(--theme-accent)] group-focus-visible:opacity-100 group-hover:bg-[var(--theme-accent)] group-hover:opacity-100 group-active:bg-[var(--theme-accent)] group-active:opacity-100 group-data-[dragging=true]:bg-[var(--theme-accent)] group-data-[dragging=true]:opacity-100 ${
+                    side ? 'h-8 w-[2px]' : 'h-[2px] w-8'
+                  }`}
+                  style={{ borderRadius: 'var(--theme-radius-sm)' }}
+                />
+              </div>
+
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <div
+                  data-console-header
+                  className={`@container/head flex items-center gap-2 pl-3 pr-2 border-b shrink-0 ${side ? 'pt-1' : ''}`}
+                  style={{ borderColor: 'var(--theme-border)' }}
+                >
+                  <TerminalIcon size={12} className="shrink-0 @max-[280px]/head:hidden" style={{ color: 'var(--theme-accent)' }} />
+                  <ConsoleTabStrip
+                    label={`${appTitle} console tabs`}
+                    tabs={tabs}
+                    activeId={active.id}
+                    tabId={tabId}
+                    panelId={panelId}
+                    onSelect={showTab}
+                    onPick={pickTab}
+                    onClose={closeTab}
+                    onAdd={addTab}
+                    onType={focusPrompt}
+                  />
+                  <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                    <span className="mr-1.5 hidden whitespace-nowrap text-[10px] @min-[440px]/head:inline" style={{ color: 'var(--theme-text-muted)' }}>
+                      Esc to close
+                    </span>
+                    <ConsoleDockToggle drawer={resize} />
+                    <WindowControlButton
+                      label="Close console"
+                      size="sm"
+                      className="-my-1"
+                      onClick={() => setOpen(false)}
+                    >
+                      <X size={13} />
+                    </WindowControlButton>
+                  </div>
+                </div>
+
+                <div id={panelId} role="tabpanel" aria-labelledby={tabId(active.id)} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <div
+                    // One log per tab, so changing tab does not read the whole of it out.
+                    key={active.id}
+                    ref={scrollRef}
+                    data-console-turn={turn ?? undefined}
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      // With nothing to scroll, as for a frame while the drawer
+                      // changes sides, there is no place to read.
+                      if (el.scrollHeight <= el.clientHeight) return;
+                      if (el.scrollHeight - el.scrollTop - el.clientHeight < 2) leftAt.current.delete(active.id);
+                      else leftAt.current.set(active.id, el.scrollTop);
+                    }}
+                    role="log"
+                    aria-label={`${appTitle} console transcript`}
+                    tabIndex={0}
+                    className="grow basis-10 min-h-0 overflow-y-auto px-3 py-2 space-y-2"
+                  >
+                    {messages.map((m) => (
+                      <div key={m.id} className="flex gap-2">
+                        <span
+                          className="text-[10px] font-mono shrink-0 pt-0.5 w-10 text-right"
+                          style={{ color: m.from === 'user' ? 'var(--theme-accent-ink)' : 'var(--theme-text-muted)' }}
+                        >
+                          {m.from === 'user' ? 'you' : 'app'}
+                        </span>
+                        <pre
+                          className="min-w-0 text-[12px] whitespace-pre-wrap break-words font-sans m-0 leading-relaxed"
+                          style={{ color: 'var(--theme-text)' }}
+                        >
+                          {m.text}
+                        </pre>
+                      </div>
+                    ))}
+                    {busy && (
+                      <div className="flex gap-2">
+                        <span className="text-[10px] font-mono w-10 text-right" style={{ color: 'var(--theme-text-muted)' }}>app</span>
+                        <span className="text-[12px]" style={{ color: 'var(--theme-text-muted)' }}>thinking…</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {suggestions.length > 0 && messages.length <= 1 && (
+                    // Short of room, these give way before the transcript does.
+                    <div className="shrink-999 px-3 pb-2 flex gap-1.5 flex-wrap min-h-0 overflow-y-auto">
+                      {suggestions.map((s) => (
+                        <button
+                          key={s}
+                          onClick={() => submit(s)}
+                          className="px-2 py-1 text-[11px] border"
+                          style={{
+                            borderColor: 'var(--theme-border)',
+                            color: 'var(--theme-text-muted)',
+                            borderRadius: 'var(--theme-radius-sm)',
+                          }}
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => { e.preventDefault(); submit(input); }}
+                    className="flex items-center gap-2 px-3 py-2 border-t shrink-0"
+                    style={{ borderColor: 'var(--theme-border)' }}
+                  >
+                    <span className="font-mono text-[12px]" style={{ color: 'var(--theme-accent)' }}>&gt;</span>
+                    <input
+                      ref={inputRef}
+                      value={input}
+                      onChange={(e) => {
+                        const { value } = e.target;
+                        updateTab(active.id, () => ({ input: value, recalled: null }));
+                      }}
+                      onKeyDown={onHistoryKey}
+                      placeholder={`Ask ${appTitle} something, or /help`}
+                      aria-label={`Ask ${appTitle} something`}
+                      className="min-w-0 flex-1 bg-transparent outline-none text-[12px]"
+                      style={{ color: 'var(--theme-text)' }}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <button type="submit" aria-label="Send" disabled={!input.trim() || busy} className="disabled:opacity-40">
+                      <CornerDownLeft size={13} />
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
       {/* Resting hint, so the console is discoverable rather than a secret. */}
       {!open && (
         <button
@@ -219,114 +486,6 @@ export function AppConsole({
           </span>
         </button>
       )}
-
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            key="console"
-            ref={resize.ref}
-            data-app-console={appId}
-            className="shrink-0 flex flex-col border-t overflow-hidden"
-            style={{ borderColor: 'var(--theme-accent)', backgroundColor: 'var(--theme-surface-alt)' }}
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: resize.height, opacity: 1 }}
-            exit={{ height: 0, opacity: 0, transition: motionSettings.tween('fast') }}
-            // A drag has to track the pointer, not chase it.
-            transition={resize.dragging ? { duration: 0 } : motionSettings.tween('fast')}
-          >
-            <div
-              {...resize.handleProps}
-              className="group flex h-[9px] shrink-0 cursor-ns-resize touch-none select-none items-center justify-center"
-            >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none h-[3px] w-10 bg-[var(--theme-text-muted)] opacity-60 group-hover:bg-[var(--theme-accent)] group-hover:opacity-100 group-data-[dragging=true]:bg-[var(--theme-accent)] group-data-[dragging=true]:opacity-100"
-                style={{ borderRadius: 'var(--theme-radius-sm)' }}
-              />
-            </div>
-
-            <div
-              className="flex items-center gap-2 px-3 pb-1.5 border-b shrink-0"
-              style={{ borderColor: 'var(--theme-border)' }}
-            >
-              <TerminalIcon size={12} style={{ color: 'var(--theme-accent)' }} />
-              <span className="text-[11px] font-semibold">{appTitle} console</span>
-              <span className="text-[10px] ml-auto" style={{ color: 'var(--theme-text-muted)' }}>
-                Esc to close
-              </span>
-              <button onClick={() => setOpen(false)} aria-label="Close console" className="p-0.5">
-                <X size={12} />
-              </button>
-            </div>
-
-            <div ref={scrollRef} role="log" aria-label={`${appTitle} console transcript`} tabIndex={0} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
-              {messages.map((m) => (
-                <div key={m.id} className="flex gap-2">
-                  <span
-                    className="text-[10px] font-mono shrink-0 pt-0.5 w-10 text-right"
-                    style={{ color: m.from === 'user' ? 'var(--theme-accent-ink)' : 'var(--theme-text-muted)' }}
-                  >
-                    {m.from === 'user' ? 'you' : 'app'}
-                  </span>
-                  <pre
-                    className="text-[12px] whitespace-pre-wrap break-words font-sans m-0 leading-relaxed"
-                    style={{ color: 'var(--theme-text)' }}
-                  >
-                    {m.text}
-                  </pre>
-                </div>
-              ))}
-              {busy && (
-                <div className="flex gap-2">
-                  <span className="text-[10px] font-mono w-10 text-right" style={{ color: 'var(--theme-text-muted)' }}>app</span>
-                  <span className="text-[12px]" style={{ color: 'var(--theme-text-muted)' }}>thinking…</span>
-                </div>
-              )}
-            </div>
-
-            {suggestions.length > 0 && messages.length <= 1 && (
-              <div className="px-3 pb-2 flex gap-1.5 flex-wrap min-h-0 overflow-y-auto">
-                {suggestions.map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => submit(s)}
-                    className="px-2 py-1 text-[11px] border"
-                    style={{
-                      borderColor: 'var(--theme-border)',
-                      color: 'var(--theme-text-muted)',
-                      borderRadius: 'var(--theme-radius-sm)',
-                    }}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <form
-              onSubmit={(e) => { e.preventDefault(); submit(input); }}
-              className="flex items-center gap-2 px-3 py-2 border-t shrink-0"
-              style={{ borderColor: 'var(--theme-border)' }}
-            >
-              <span className="font-mono text-[12px]" style={{ color: 'var(--theme-accent)' }}>&gt;</span>
-              <input
-                ref={inputRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder={`Ask ${appTitle} something, or /help`}
-                aria-label={`Ask ${appTitle} something`}
-                className="flex-1 bg-transparent outline-none text-[12px]"
-                style={{ color: 'var(--theme-text)' }}
-                spellCheck={false}
-                autoComplete="off"
-              />
-              <button type="submit" aria-label="Send" disabled={!input.trim() || busy} className="disabled:opacity-40">
-                <CornerDownLeft size={13} />
-              </button>
-            </form>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </>
   );
 }

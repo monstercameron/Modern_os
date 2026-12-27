@@ -1,8 +1,11 @@
 import React, { useRef, useState } from "react";
+import { useWindowField } from "../features/session/appState.js";
 import { useTheme } from "../ThemeContext.jsx";
 import { dispatch, actions, useKernel, select } from "../kernel/index.js";
 import { useSettings } from "../hooks/useSettings.jsx";
 import { resetExampleData } from "../features/apps/exampleData.js";
+import { SessionSettings } from "../features/session/SessionSettings.jsx";
+import { useTileWidget } from "../features/wm/tileWidget.js";
 import { SECTIONS } from "./SettingsSections.jsx";
 import { useDialogFocus } from "../hooks/useDialogFocus.js";
 import { AccentPicker, PresetPicker, RadiusPicker } from "../components/ThemeControls.jsx";
@@ -131,13 +134,13 @@ export function SettingsApp() {
   const { theme, shadowLevels, motionLevels, motionEffects, setTheme, updateTheme, setColor, toggleLightDark, resetTheme, isLight } = useTheme();
   const focusFollowsMouse = useKernel(select.focusFollowsMouse);
   const { settings, updateSetting, resetSettings, resetSection, exportSettings, importSettings } = useSettings();
-  const [activeSection, setActiveSection] = useState("Personalization");
+  const sections = ["System", "Display", "Network", "Sound", "Personalization", "Apps", "Privacy", "Data & Storage"];
+  const [activeSection, setActiveSection] = useWindowField("section", "Personalization", (v) => sections.includes(v));
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   /** What the last data action did, said in place rather than in an alert. */
   const [status, setStatus] = useState('');
   const [themeNote, setThemeNote] = useState('');
-
-  const sections = ["System", "Display", "Network", "Sound", "Personalization", "Apps", "Privacy", "Data & Storage"];
+  useTileWidget({ section: activeSection, theme: theme.name, mode: theme.mode, accent: theme.colors.accent });
 
   const handleExportSettings = () => {
     const json = exportSettings();
@@ -510,6 +513,8 @@ export function SettingsApp() {
                 </button>
                 {status && <p role="status" className="text-sm mt-2">{status}</p>}
               </div>
+
+              <SessionSettings />
 
               <div className="pt-4 border-t border-slate-200">
                 <h3 className="text-lg font-medium mb-3 text-[var(--theme-danger-ink)]">Danger Zone</h3>

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useWindowField, indexUnder } from '../session/appState.js';
 import {
   Play, Pause, SkipForward, SkipBack, Shuffle, Repeat, Volume2, VolumeX,
   Mic, Square, Eraser, Undo2, ChevronLeft, ChevronRight, Heart, Gauge,
@@ -10,6 +11,7 @@ import {
 import { TRACKS, PHOTOS } from './demoData.js';
 import { useExampleState } from './exampleData.js';
 import { useIntent } from './intents.js';
+import { useTileWidget } from '../wm/tileWidget.js';
 import {
   LIBRARY, itemOf, pause, play, positionOf, seek, setOption, skip as skipIn, toggle, usePlayback,
 } from './playback.js';
@@ -37,6 +39,11 @@ export function MusicApp() {
   const skip = (n) => skipIn('music', n);
   const setVolume = (v) => { updateSetting('system.volume', v); setOption('music', 'muted', false); };
   const toggleLike = (key) => setLiked((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+
+  useTileWidget(
+    { title: track.title, artist: track.artist, playing, elapsed, duration: total },
+    { toggle: () => toggle('music') },
+  );
 
   return (
     <AppFrame
@@ -159,8 +166,8 @@ export function MusicApp() {
 /* ---------------------------------------------------------------- Photos */
 
 export function PhotosApp() {
-  const [album, setAlbum] = useState('All');
-  const [index, setIndex] = useState(null);
+  const [album, setAlbum] = useWindowField('album', 'All', (v) => v === 'All' || PHOTOS.some((p) => p.album === v));
+  const [index, setIndex] = useWindowField('photo', null, (v) => v === null || indexUnder(PHOTOS.filter((p) => album === 'All' || p.album === album).length)(v));
   const [favourites, setFavourites] = useExampleState('photos.favourites', []);
   const albums = ['All', ...new Set(PHOTOS.map((p) => p.album))];
   const shown = album === 'All' ? PHOTOS : PHOTOS.filter((p) => p.album === album);
@@ -265,8 +272,8 @@ export function VideoApp() {
   const setPos = (percent) => seek('video', (percent / 100) * item.duration);
   const setPlaying = (on) => (on ? play('video') : pause('video'));
   const upNext = LIBRARY.video.filter((v) => v.id !== id);
-  const [quality, setQuality] = useState('1080p');
-  const [captions, setCaptions] = useState(false);
+  const [quality, setQuality] = useWindowField('quality', '1080p');
+  const [captions, setCaptions] = useWindowField('captions', false);
   useIntent('video', ({ action }) => { if (action === 'resume') play('video'); });
 
   return (
@@ -375,6 +382,16 @@ function RecorderLike({ appId, title }) {
     setLevels(Array(28).fill(8));
   };
 
+  useTileWidget({
+    recording,
+    // The recording's length, or how far into the clip being played.
+    seconds: !recording && playback ? playback.at : seconds,
+    levels: recording ? levels : null,
+    playing: clips.find((c) => c.id === playingId)?.name ?? null,
+    clips: clips.length,
+    latest: clips[0] ? { name: clips[0].name, len: clips[0].len } : null,
+  }, { record: () => setRecording(true), stop });
+
   return (
     <AppFrame
       appId={appId}
@@ -447,7 +464,7 @@ const FILTERS = {
 
 export function CameraApp() {
   const [shots, setShots] = useExampleState('camera.shots', []);
-  const [filter, setFilter] = useState('none');
+  const [filter, setFilter] = useWindowField('filter', 'none', (v) => Object.hasOwn(FILTERS, v));
   const [countdown, setCountdown] = useState(0);
 
   const capture = () => setShots((prev) => [
@@ -523,8 +540,8 @@ export function DrawingApp() {
   const drawing = useRef(false);
   const [savedStrokes, saveStrokes] = useExampleState('drawing', []);
   const strokes = useRef(savedStrokes);
-  const [color, setColor] = useState('#60a5fa');
-  const [size, setSize] = useState(4);
+  const [color, setColor] = useWindowField('color', '#60a5fa');
+  const [size, setSize] = useWindowField('size', 4);
   const palette = ['#60a5fa', '#e3008c', '#7fba00', '#f7a600', '#ffffff', '#111111'];
 
   const paint = (e) => {
@@ -642,6 +659,14 @@ export function PodcastApp() {
   const listened = mmss(positionOf(playback, 'podcast', currentId));
   const setRate = (r) => setOption('podcast', 'rate', r);
   const listen = (key) => play('podcast', key);
+
+  useTileWidget({
+    show: current.title,
+    title: current.ep,
+    playing,
+    elapsed: positionOf(playback, 'podcast', currentId),
+    duration: itemOf('podcast', currentId).duration,
+  }, { toggle: () => toggle('podcast') });
 
   return (
     <AppFrame

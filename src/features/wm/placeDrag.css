@@ -1,0 +1,82 @@
+/*
+ * Placing a tile from the start screen (placeDrag.js, PlaceOverlay.jsx).
+ * The motion is Windows 8's: a tile grows a little as it is lifted, and the
+ * start screen falls back to show what is behind it.
+ */
+
+/* A finger held on a tile is the desktop's to answer, not the browser's. */
+[data-launcher-grid] [data-tile] {
+  -webkit-touch-callout: none;
+}
+
+/* `scale` adds to the transform framer-motion already has on a tile. */
+[data-tile][data-lifted] {
+  z-index: 10;
+  scale: 1.08;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5) !important;
+  transition: scale calc(167ms * var(--motion-speed, 1)) cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+
+/* The start screen out of the way: hidden, not shut, so a cancel finds it as it was. */
+:root[data-placing='on'] [data-launcher],
+:root[data-placing='on'] [data-launcher] *,
+:root[data-placing='dropped'] [data-launcher],
+:root[data-placing='dropped'] [data-launcher] * {
+  pointer-events: none !important;
+}
+
+:root[data-placing='on'] [data-launcher] {
+  opacity: 0 !important;
+  scale: 0.95;
+}
+
+:root[data-placing='dropped'] [data-launcher] {
+  opacity: 0 !important;
+}
+
+:root[data-placing='on'] [data-launcher],
+:root[data-placing='back'] [data-launcher] {
+  /* The wait is long enough to see the tile lift before the screen goes. */
+  transition:
+    opacity calc(200ms * var(--motion-speed, 1)) ease-out calc(80ms * var(--motion-speed, 1)),
+    scale calc(367ms * var(--motion-speed, 1)) cubic-bezier(0.1, 0.9, 0.2, 1) calc(80ms * var(--motion-speed, 1));
+}
+
+/* The ring that fills while a press is becoming a hold. */
+.place-sweep {
+  animation: place-sweep var(--sweep) linear both;
+}
+
+@keyframes place-sweep {
+  from { stroke-dashoffset: 100; }
+  to { stroke-dashoffset: 0; }
+}
+
+/* The tile in hand. */
+.place-lift {
+  animation: place-lift calc(240ms * var(--motion-speed, 1)) cubic-bezier(0.1, 0.9, 0.2, 1) both;
+}
+
+@keyframes place-lift {
+  from { scale: 1; opacity: 1; }
+  to { scale: 1.05; opacity: 0.86; }
+}
+
+/* Reduced motion: things change place without travelling there. */
+:root[data-motion='reduced'] :is([data-launcher], [data-tile][data-lifted]),
+:root[data-motion='none'] :is([data-launcher], [data-tile][data-lifted]) {
+  scale: none;
+  transition: none !important;
+}
+
+:root:is([data-motion='reduced'], [data-motion='none']) :is(.place-sweep, .place-lift) {
+  animation-duration: 0.01ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-placing] [data-launcher],
+  [data-tile][data-lifted] {
+    scale: none !important;
+    transition: none !important;
+  }
+}

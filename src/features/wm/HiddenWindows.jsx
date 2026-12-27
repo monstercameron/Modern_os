@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useIsPresent } from 'framer-motion';
 import { EyeOff } from 'lucide-react';
 import { useKernel, dispatch, actions, select } from '../../kernel/index.js';
@@ -162,6 +163,13 @@ function Picker({ items, onClose, onRestore }) {
 export function HiddenWindows() {
   const hidden = useKernel(select.hiddenWindows);
   const launcherOpen = useKernel(select.isLauncherOpen);
+  // In the focus view the tiles fill the desktop, so the chip goes up into the
+  // taskbar rather than lie over one of them.
+  const inFocusView = useKernel(select.focusViewOn);
+  const [slot, setSlot] = useState(null);
+  useLayoutEffect(() => {
+    setSlot(inFocusView ? document.querySelector('[data-hidden-slot]') : null);
+  }, [inFocusView]);
   const [open, setOpen] = useState(false);
   const returnFocusTo = useRef(null);
   const openRef = useRef(open);
@@ -199,27 +207,30 @@ export function HiddenWindows() {
     if (launcherOpen) setOpen(false);
   }, [launcherOpen]);
 
+  const chip = !launcherOpen && items.length > 0 && (
+    <button
+      type="button"
+      data-hidden-chip
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      onClick={show}
+      className={`${slot ? 'shrink-0 whitespace-nowrap' : 'absolute bottom-1 left-1 z-[1350]'} flex items-center gap-1.5 border px-2 py-1 text-[11px] opacity-80 hover:opacity-100 focus-visible:opacity-100`}
+      style={{
+        backgroundColor: 'var(--theme-surface)',
+        borderColor: 'var(--theme-border)',
+        borderRadius: 'var(--theme-radius)',
+        color: 'var(--theme-text-muted)',
+      }}
+    >
+      <EyeOff size={12} aria-hidden="true" />
+      {/* On a phone's taskbar the eye and the number are enough. */}
+      {items.length}<span className={slot ? 'max-sm:sr-only' : undefined}> hidden</span><span className="sr-only"> {items.length === 1 ? 'window' : 'windows'}</span>
+    </button>
+  );
+
   return (
     <>
-      {!launcherOpen && items.length > 0 && (
-        <button
-          type="button"
-          data-hidden-chip
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          onClick={show}
-          className="absolute bottom-1 left-1 z-[1350] flex items-center gap-1.5 border px-2 py-1 text-[11px] opacity-80 hover:opacity-100 focus-visible:opacity-100"
-          style={{
-            backgroundColor: 'var(--theme-surface)',
-            borderColor: 'var(--theme-border)',
-            borderRadius: 'var(--theme-radius)',
-            color: 'var(--theme-text-muted)',
-          }}
-        >
-          <EyeOff size={12} aria-hidden="true" />
-          {items.length} hidden<span className="sr-only"> {items.length === 1 ? 'window' : 'windows'}</span>
-        </button>
-      )}
+      {slot ? createPortal(chip, slot) : chip}
 
       <AnimatePresence>
         {open && <Picker key="picker" items={items} onClose={close} onRestore={restore} />}

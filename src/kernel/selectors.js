@@ -11,6 +11,8 @@
 
 import { TB } from '../utils/constants.js';
 import * as bsp from './layout/bsp.js';
+import { viewPlaces, viewFrame, around } from './focusView.js';
+import { pathTo, homeOf } from './rooms.js';
 
 const NONE = [];
 
@@ -64,12 +66,14 @@ export const activeWindow = (state) =>
 /** Which workspaces have at least one window — drives the taskbar indicator. */
 export const workspaceOccupancy = cached((state) => {
   const occupied = new Set(state.windows.map((w) => w.ws));
+  // Inside a snapshot, you are still on the workspace holding it.
+  const home = homeOf(state.windows, state.workspaces.current);
   const value = Array.from({ length: state.workspaces.count }, (_, i) => {
     const titles = state.windows.filter((w) => w.ws === i + 1).map((w) => w.t);
     return {
       index: i + 1,
       occupied: occupied.has(i + 1),
-      current: state.workspaces.current === i + 1,
+      current: home === i + 1,
       windowCount: titles.length,
       titles,
     };
@@ -77,25 +81,61 @@ export const workspaceOccupancy = cached((state) => {
   return { key: [state.windows, state.workspaces.current, state.workspaces.count], value };
 });
 
+/** The snapshot tiles gone through to get here, outermost first. */
+export const layerPath = cached((state) => {
+  const ws = state.workspaces.current;
+  const path = pathTo(state.windows, ws);
+  return { key: path.flatMap((tile) => [tile.id, tile.t, tile.ws]).concat(ws), value: path };
+});
+
 export const splitPreference = (state) => state.splitPreference;
 
+/** Whether the workspace on screen is in focus view. */
+export const focusViewOn = (state) => !!state.focusViews[state.workspaces.current];
+
+/** Whether several tiles share the middle of the focus view on screen. */
+export const focusCentreShared = (state) =>
+  state.focusViews[state.workspaces.current]?.centre.type === 'split';
+
 /**
- * The dividers on the current workspace. Empty while a fullscreen window covers
- * it, which is the only time the stored tree and the placed panes differ.
+ * Where the focus view draws each tile of the current workspace
+ * (focusView.js), or null when it is off.
+ */
+export const focusPlaces = (() => {
+  let lastKey = [];
+  let lastValue = null;
+  return (state) => {
+    const ws = state.workspaces.current;
+    const view = state.focusViews[ws] || null;
+    const key = [view, state.layouts[ws], state.env];
+    if (key.every((k, i) => k === lastKey[i])) return lastValue;
+    lastKey = key;
+    lastValue = view && viewPlaces(view, state.layouts[ws], state.env);
+    return lastValue;
+  };
+})();
+
+/**
+ * The dividers on the current workspace: in focus view, those between the tiles
+ * sharing the middle. Empty under a fullscreen window.
  */
 export const tileSplits = (() => {
   let lastKey = [];
   let lastValue = NONE;
   return (state) => {
     const ws = state.workspaces.current;
-    const tree = state.layouts[ws] || null;
+    const view = state.focusViews[ws] || null;
+    const tree = view ? view.centre : state.layouts[ws] || null;
     const covered = state.windows.some((w) => w.ws === ws && !w.m && w.sn === 'FULL');
-    const key = [tree, state.env, ws, covered];
+    // The ring's size, which the middle's depends on, comes with the view.
+    const key = [view, tree, state.env, ws, covered];
     if (key.every((k, i) => k === lastKey[i])) return lastValue;
     lastKey = key;
 
     const { viewport, gap } = state.env;
-    const area = { x: 0, y: TB, w: viewport.w, h: viewport.h - TB };
+    const area = view
+      ? around(viewFrame(view, state.env).centre, gap)
+      : { x: 0, y: TB, w: viewport.w, h: viewport.h - TB };
     const value = covered
       ? NONE
       : bsp.splits(tree, area, gap).map((split) => ({ workspace: ws, ...split }));

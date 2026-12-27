@@ -26,6 +26,9 @@ const findWindow = (id) => store.getState().windows.find((w) => w.id === id);
  * gap between tiles, or a menu), or something else, such as the taskbar.
  */
 function surfaceAt(el) {
+  // A focus view miniature is a button: only its click brings its window up.
+  // A button on its widget does not even do that.
+  if (el?.closest?.('[data-focus-thumb], [data-focus-action]')) return { kind: 'between' };
   const id = el?.closest?.('[data-window]')?.getAttribute('data-window-id');
   const win = id ? findWindow(id) : null;
   if (win) {

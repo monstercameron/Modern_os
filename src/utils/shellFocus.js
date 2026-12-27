@@ -25,11 +25,14 @@ export function rememberFocus(windowEl, target) {
 /**
  * Give a window the keyboard: back to where it was, else the window itself,
  * which a screen reader announces by name and Tab enters from the top.
+ *
+ * `data-autofocus` marks the field an app takes the keyboard with as it opens.
+ * One opened behind the start screen could not, so it gets it here instead.
  */
 export function focusWindowElement(windowEl) {
   if (!windowEl) return false;
   if (windowEl.contains(document.activeElement)) return true;
-  const last = remembered.get(windowEl);
+  const last = remembered.get(windowEl) ?? windowEl.querySelector('[data-autofocus]');
   if (last?.isConnected && !last.disabled && windowEl.contains(last)) {
     last.focus({ preventScroll: true });
     if (document.activeElement === last) return true;
@@ -87,7 +90,12 @@ function focusHiddenChip() {
 /** F6 and Shift+F6: taskbar, desktop, hidden-window chip, and round again. */
 export function cycleRegion(step = 1) {
   const regions = [
-    { has: () => !!document.activeElement?.closest('[data-taskbar]'), go: focusTaskbar },
+    {
+      // In the focus view the chip sits in the taskbar, and is still its own region.
+      has: () => !!document.activeElement?.closest('[data-taskbar]')
+        && !document.activeElement.closest('[data-hidden-chip]'),
+      go: focusTaskbar,
+    },
     { has: () => !!document.activeElement?.closest('[data-desktop-area]'), go: focusDesktop },
     { has: () => !!document.activeElement?.closest('[data-hidden-chip]'), go: focusHiddenChip },
   ];

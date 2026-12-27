@@ -101,6 +101,24 @@ function invariants(state, where) {
 
   stackInvariants(state, where);
 
+  // A focus view holds each slot of its workspace once, the focused one in the
+  // middle, whose tiles `order` lists first.
+  for (const [ws, view] of Object.entries(state.focusViews)) {
+    const tree = state.layouts[ws] || null;
+    const slots = view.order.map((id) => bsp.find(tree, id));
+    expect(view.order.length, `${where}: an empty view`).toBeGreaterThan(0);
+    expect(slots.every(Boolean), `${where}: view of ws ${ws} names a stranger`).toBe(true);
+    expect(new Set(slots).size, `${where}: a slot twice in the view`).toBe(slots.length);
+    expect(slots.length, `${where}: a slot missing from the view`).toBe(bsp.leaves(tree).length);
+    expect(view.order.slice(0, bsp.ids(view.centre).length), `${where}: the middle and the order differ`)
+      .toEqual(bsp.ids(view.centre));
+    expect(bsp.has(view.centre, view.at), `${where}: the tile in use is not in the middle`).toBe(true);
+    if (bsp.has(tree, state.activeId)) {
+      const middle = slots.slice(0, bsp.ids(view.centre).length).flatMap(bsp.members);
+      expect(middle, `${where}: focus is not in the middle`).toContain(state.activeId);
+    }
+  }
+
   // Back to front: dropped floaters, then tiles, then floating and fullscreen.
   const depth = (w) => (w.sn === SN.FULL ? 2 : !w.floating ? 1 : w.behindTiles ? 0 : 2);
   for (const low of state.windows) {
@@ -186,10 +204,17 @@ describe('the desktop survives anything you throw at it', () => {
 
   // These lean on opening and stacking, so stacks live long enough to be hit.
   const STACK_SEEDS = [2, 1234, 8675309];
-  const RUNS = [...SEEDS.map((seed) => [seed, false]), ...STACK_SEEDS.map((seed) => [seed, true])];
+  // These lean on the focus view, so that its middle is shared often.
+  const FOCUS_SEEDS = [5, 11, 2024];
+  const RUNS = [
+    ...SEEDS.map((seed) => [seed, false, false]),
+    ...STACK_SEEDS.map((seed) => [seed, true, false]),
+    ...FOCUS_SEEDS.map((seed) => [seed, false, true]),
+  ];
 
-  for (const [seed, stackHeavy] of RUNS) {
-    it(`holds its invariants for seed ${seed}${stackHeavy ? ', mostly stacking' : ''}`, () => {
+  for (const [seed, stackHeavy, focusHeavy] of RUNS) {
+    const leaning = (stackHeavy && ', mostly stacking') || (focusHeavy && ', mostly in focus view') || '';
+    it(`holds its invariants for seed ${seed}${leaning}`, () => {
       const rand = rng(seed);
       const pick = (list) => list[Math.floor(rand() * list.length)];
       const dir = () => pick(['left', 'right', 'up', 'down']);
@@ -250,6 +275,21 @@ describe('the desktop survives anything you throw at it', () => {
         })],
         ['retile', () => actions.retileAll()],
         ['launcher', () => actions.toggleLauncher()],
+        ['focusView', () => actions.toggleFocusView()],
+        ['focusPlace', (s) => {
+          const here = tiledHere(s);
+          if (!here.length) return null;
+          if (!s.focusViews[s.workspaces.current]) return actions.setFocusView(true);
+          return actions.placeInFocus(
+            pick(here).id,
+            rand() < 0.5 ? undefined : pick(here).id,
+            pick([undefined, 'left', 'right', 'top', 'bottom', 'center']),
+          );
+        }],
+        ['focusSend', (s) => {
+          const here = tiledHere(s);
+          return here.length ? actions.sendToFocusRing(pick(here).id, Math.floor(rand() * 5)) : null;
+        }],
         ['child', (s) => (s.activeId
           ? { type: 'window/openChild', app: pick(APPS), parentId: s.activeId, title: 'About', id: `child-${rand()}` }
           : null)],
@@ -271,7 +311,13 @@ describe('the desktop survives anything you throw at it', () => {
         for (let i = 0; i < 8; i += 1) OPS.push(...favoured);
       }
 
+      if (focusHeavy) {
+        const favoured = OPS.filter(([name]) => name === 'open' || name.startsWith('focus'));
+        for (let i = 0; i < 4; i += 1) OPS.push(...favoured);
+      }
+
       let stacked = 0;
+      let shared = 0;
       for (let step = 0; step < (stackHeavy ? 350 : 600); step += 1) {
         const [name, make] = pick(OPS);
         const action = make(state);
@@ -281,6 +327,7 @@ describe('the desktop survives anything you throw at it', () => {
         const where = `seed ${seed}, step ${step}, op ${name}`;
         invariants(state, where);
         if (Object.values(state.layouts).some((tree) => bsp.leaves(tree).some((l) => l.stack))) stacked += 1;
+        if (Object.values(state.focusViews).some((view) => view.centre.type === 'split')) shared += 1;
 
         // Changing what is on screen never leaves it blank. One-directional:
         // the user may open the start screen, or close it over nothing.
@@ -309,6 +356,7 @@ describe('the desktop survives anything you throw at it', () => {
       }
 
       if (stackHeavy) expect(stacked, 'the run hardly ever made a stack').toBeGreaterThan(100);
+      if (focusHeavy) expect(shared, 'the run hardly ever shared a middle').toBeGreaterThan(20);
 
       // It should still be a usable desktop at the end, not a pile of rubble.
       expect(state.workspaces.count).toBeGreaterThanOrEqual(1);

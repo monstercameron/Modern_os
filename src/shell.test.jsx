@@ -440,6 +440,7 @@ describe('tile context menu', () => {
     press('ArrowDown');
     press('ArrowDown');
     press('ArrowDown');
+    press('ArrowDown');
     const parent = document.activeElement;
     expect(parent.getAttribute('aria-haspopup')).toBe('menu');
     expect(parent.getAttribute('aria-expanded')).toBe('false');

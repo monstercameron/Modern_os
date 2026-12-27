@@ -33,6 +33,8 @@ export class ErrorBoundary extends React.Component {
     );
     
     this.setState({ errorInfo });
+    // The whole desktop is down: a session just restored may be why.
+    if (this.props.context === 'Root') window.dispatchEvent(new Event('modernos:root-crash'));
     
     // Call optional error callback
     if (this.props.onError) {
@@ -183,6 +185,7 @@ export class AppErrorBoundary extends React.Component {
       'AppErrorBoundary',
       { appId: this.props.appId, componentStack: errorInfo.componentStack }
     );
+    this.props.onError?.(error, errorInfo);
   }
 
   handleReload = () => {

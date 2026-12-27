@@ -6,6 +6,7 @@ import { useMotion } from '../../hooks/useMotion.js';
 import { useDialogFocus } from '../../hooks/useDialogFocus.js';
 import eventBus from '../../utils/eventBus.js';
 import { WindowControlButton } from '../../components/WindowControls.jsx';
+import { KEEP_KEY } from '../launcher/keepOpen.js';
 
 /**
  * The hold-to-remember cheatsheet.
@@ -73,6 +74,8 @@ const LOCAL_KEYS = [
   ['Tab', 'Move between controls; inside a window it stays there'],
   ['Menu or Shift+F10', 'Open the context menu of what has focus'],
   ['Arrows', 'Move around the start screen, menus and the taskbar'],
+  [`${KEEP_KEY}+click or ${KEEP_KEY}+Enter`, 'Open from the start screen and keep it up'],
+  ['Hold a tile, or Shift+Enter', 'Place it in the layout from the start screen'],
   ['Esc', 'Close the topmost thing'],
   ['~', 'Open the focused app\u2019s agent'],
 ];

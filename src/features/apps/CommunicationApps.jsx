@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useWindowField, oneOf } from '../session/appState.js';
 import {
   Star, Reply, Archive, Trash2, Send, Phone, Video, Mail as MailIcon,
   Mic, MicOff, VideoOff, PenSquare, Search, Hash, Users, Smile,
@@ -12,18 +13,19 @@ import { MAIL, MESSAGES, CONTACTS, PEOPLE, personById } from './demoData.js';
 import { useExampleState } from './exampleData.js';
 import { runQuickAction, useIntent } from './intents.js';
 import { clockTime } from './playback.js';
+import { useTileWidget } from '../wm/tileWidget.js';
 
 const personNamed = (name) => PEOPLE.find((p) => p.name === name);
 
 /* ------------------------------------------------------------------ Mail */
 
 export function EmailApp() {
-  const [folder, setFolder] = useState('inbox');
-  const [selectedId, setSelectedId] = useState('m1');
-  const [query, setQuery] = useState('');
+  const [folder, setFolder] = useWindowField('folder', 'inbox');
+  const [selectedId, setSelectedId] = useWindowField('selectedId', 'm1');
+  const [query, setQuery] = useWindowField('query', '');
   const [mail, setMail] = useExampleState('mail', MAIL);
-  const [composing, setComposing] = useState(false);
-  const [draft, setDraft] = useState({ to: 'sarah', subject: '', body: '' });
+  const [composing, setComposing] = useWindowField('composing', false);
+  const [draft, setDraft] = useWindowField('draft', { to: 'sarah', subject: '', body: '' });
 
   const compose = (to = 'sarah', subject = '') => { setDraft({ to, subject, body: '' }); setComposing(true); };
   const discard = () => { setDraft({ to: 'sarah', subject: '', body: '' }); setComposing(false); };
@@ -58,6 +60,15 @@ export function EmailApp() {
     setFolder('sent');
     setSelectedId(id);
   };
+
+  const newest = mail.find((m) => m.folder === 'inbox' && m.unread) ?? selected;
+  useTileWidget({
+    unread,
+    message: newest ? {
+      from: personById(newest.from)?.name ?? 'You', subject: newest.subject, preview: newest.preview,
+    } : null,
+    draft: composing ? { to: personById(draft.to)?.name, subject: draft.subject } : null,
+  });
 
   const handler = async (text) => {
     const q = text.toLowerCase();
@@ -216,8 +227,8 @@ export function EmailApp() {
 /* -------------------------------------------------------------- Messages */
 
 export function MessagesApp() {
-  const [who, setWho] = useState('sarah');
-  const [draft, setDraft] = useState('');
+  const [who, setWho] = useWindowField('who', 'sarah', (v) => PEOPLE.some((p) => p.id === v));
+  const [draft, setDraft] = useWindowField('draft', '');
   const [threads, setThreads] = useExampleState('messages', MESSAGES);
   const [typing, setTyping] = useState(false);
   const scrollRef = useRef(null);
@@ -254,6 +265,18 @@ export function MessagesApp() {
       post(replies[Math.floor(value.length) % replies.length], who);
     }, 1400);
   };
+
+  const person = personById(who);
+  const last = thread[thread.length - 1];
+  useTileWidget({
+    name: person.name,
+    initials: person.initials,
+    color: person.color,
+    text: last?.text ?? null,
+    mine: last?.from === 'me',
+    time: last?.time ?? '',
+    typing,
+  });
 
   return (
     <AppFrame
@@ -353,9 +376,9 @@ const CHANNEL_SEED = {
 };
 
 export function ChatApp() {
-  const [channel, setChannel] = useState('standup');
+  const [channel, setChannel] = useWindowField('channel', 'standup', (v) => Object.hasOwn(CHANNEL_SEED, v));
   const [channels, setChannels] = useExampleState('chat', CHANNEL_SEED);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useWindowField('draft', '');
   const [reactions, setReactions] = useExampleState('chat.reactions', {});
   const inputRef = useRef(null);
 
@@ -375,6 +398,14 @@ export function ChatApp() {
   const react = (msgId, emoji) => setReactions((prev) => {
     const key = `${channel}:${msgId}:${emoji}`;
     return { ...prev, [key]: (prev[key] || 0) + 1 };
+  });
+
+  const latest = channels[channel].at(-1);
+  useTileWidget({
+    channel,
+    count: channels[channel].length,
+    who: latest ? personById(latest.who)?.name ?? 'You' : null,
+    text: latest?.text ?? null,
   });
 
   return (
@@ -462,7 +493,7 @@ export function ChatApp() {
 
 export function ContactsApp() {
   const [contacts, setContacts] = useExampleState('contacts', CONTACTS);
-  const [selected, setSelected] = useState(CONTACTS[0].id);
+  const [selected, setSelected] = useWindowField('selected', CONTACTS[0].id);
   /** A simulated call: who with, and for how many seconds. */
   const [call, setCall] = useState(null);
   const ringing = Boolean(call && !call.ended);
@@ -480,8 +511,8 @@ export function ContactsApp() {
     setSelected(hit.id);
     if (action === 'call') startCall(hit.id);
   });
-  const [query, setQuery] = useState('');
-  const [tab, setTab] = useState('all');
+  const [query, setQuery] = useWindowField('query', '');
+  const [tab, setTab] = useWindowField('tab', 'all', oneOf('all', 'starred'));
 
   const list = contacts
     .filter((c) => (tab === 'starred' ? c.starred : true))
@@ -489,6 +520,17 @@ export function ContactsApp() {
   const person = contacts.find((c) => c.id === selected) || list[0];
 
   const toggleStar = (id) => setContacts((prev) => prev.map((c) => (c.id === id ? { ...c, starred: !c.starred } : c)));
+
+  const called = call ? contacts.find((c) => c.id === call.id) : null;
+  const tiled = called ?? person;
+  useTileWidget(tiled ? {
+    name: tiled.name,
+    role: tiled.role,
+    email: tiled.email,
+    initials: tiled.initials,
+    color: tiled.color,
+    call: called ? { seconds: call.seconds, ended: call.ended } : null,
+  } : { name: null }, { end: () => setCall((c) => c && { ...c, ended: true }) });
 
   return (
     <AppFrame
@@ -581,10 +623,10 @@ export function ContactsApp() {
 /* ------------------------------------------------------------ Video call */
 
 export function VideoCallApp() {
-  const [inCall, setInCall] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [camera, setCamera] = useState(true);
-  const [seconds, setSeconds] = useState(0);
+  const [inCall, setInCall] = useWindowField('inCall', false);
+  const [muted, setMuted] = useWindowField('muted', false);
+  const [camera, setCamera] = useWindowField('camera', true);
+  const [seconds, setSeconds] = useWindowField('seconds', 0);
   const [speaking, setSpeaking] = useState('sarah');
   const participants = PEOPLE.slice(0, 4);
   useIntent('videocall', ({ action }) => { if (action === 'join') setInCall(true); });
@@ -597,10 +639,19 @@ export function VideoCallApp() {
       setSpeaking(participants[Math.floor(Math.random() * participants.length)].id);
     }, 2600);
     return () => { clearInterval(t); clearInterval(s); };
-  }, [inCall]);
+  }, [inCall, setSeconds]);
 
   const leave = () => { setInCall(false); setSeconds(0); };
   const clock = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+
+  useTileWidget({
+    inCall,
+    clock,
+    speaking: personById(speaking)?.name,
+    muted,
+    camera,
+    people: participants.length,
+  }, { join: () => setInCall(true), mute: () => setMuted((m) => !m) });
 
   return (
     <AppFrame

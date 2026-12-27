@@ -8,14 +8,20 @@
  *
  * Boards saved while start-screen tiles could be stacked hold slots of
  * `{ appIds }`; those flatten, in order, back into one tile per app.
+ *
+ * `pinned` are tiles that belong at the front (saved layouts): one new to the
+ * board goes after those already leading it. An app new to it goes at the end.
  */
-export function reconcile(saved, appIds) {
-  const unplaced = new Set(appIds);
+export function reconcile(saved, appIds, pinned = []) {
+  const unplaced = new Set([...pinned, ...appIds]);
   // delete() is true only the first time, which also drops duplicates.
   const board = (Array.isArray(saved) ? saved : [])
     .flatMap((entry) => (Array.isArray(entry?.appIds) ? entry.appIds : [entry]))
     .filter((id) => unplaced.delete(id));
-  return [...board, ...unplaced];
+  const fresh = pinned.filter((id) => unplaced.delete(id));
+  let lead = 0;
+  while (pinned.includes(board[lead])) lead += 1;
+  return [...board.slice(0, lead), ...fresh, ...board.slice(lead), ...unplaced];
 }
 
 /** Put tile `from` just before or after tile `to`. */

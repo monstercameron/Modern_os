@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useWindowField, indexUnder, isText, oneOf, between } from '../session/appState.js';
 import {
   Folder, FileText, FileCode, Image as ImageIcon, Table, Cloud, MapPin, Play,
   Grid3x3, List, ArrowUpDown, Pause, Search, Timer, Flag, ZoomIn, ZoomOut,
@@ -10,10 +11,12 @@ import {
 import { WEATHER, NEWS, DB_TABLES } from './demoData.js';
 import { useExampleState } from './exampleData.js';
 import { runQuickAction, useIntent } from './intents.js';
+import { useTileWidget } from '../wm/tileWidget.js';
 import {
   ROOTS, SEED_FOLDERS, createEntry, deleteEntry, nameProblem, renameEntry, sampleContents,
 } from './filesModel.js';
 import { store } from '../../kernel/index.js';
+import { isRoom, placeLabel } from '../../kernel/rooms.js';
 import { useWindowKeys } from '../../hooks/useWindowKeys.js';
 
 /* ----------------------------------------------------------------- Files */
@@ -23,8 +26,8 @@ const sizeToKb = (s) => (s.includes('MB') ? parseFloat(s) * 1024 : parseFloat(s)
 
 export function FilesApp() {
   const [folders, setFolders] = useExampleState('files', SEED_FOLDERS);
-  const [path, setPath] = useState('src');
-  const [selected, setSelected] = useState(null);
+  const [path, setPath] = useWindowField('path', 'src', (v) => Object.hasOwn(folders, v));
+  const [selected, setSelected] = useWindowField('selected', null, (v) => v === null || ['string', 'number'].includes(typeof v));
   /** The sheet that is up: { kind: 'rename', name } or { kind: 'preview' }. */
   const [sheet, setSheet] = useState(null);
   const entries = folders[path] ?? [];
@@ -47,9 +50,9 @@ export function FilesApp() {
     go(to);
     setSelected(name);
   });
-  const [query, setQuery] = useState('');
-  const [view, setView] = useState('grid');
-  const [sort, setSort] = useState('name');
+  const [query, setQuery] = useWindowField('query', '');
+  const [view, setView] = useWindowField('view', 'grid', oneOf('grid', 'list'));
+  const [sort, setSort] = useWindowField('sort', 'name', oneOf('name', 'size', 'type'));
 
   const shown = useMemo(() => {
     const list = entries.filter((f) => f.name.toLowerCase().includes(query.toLowerCase()));
@@ -70,6 +73,13 @@ export function FilesApp() {
     setSelected(sheet.name.trim());
     setSheet(null);
   };
+
+  useTileWidget({
+    path,
+    count: shown.length,
+    selected: file?.name ?? null,
+    names: shown.slice(0, 10).map((f) => ({ name: f.name, folder: f.type === 'folder' })),
+  });
 
   return (
     <AppFrame
@@ -209,7 +219,7 @@ export function FilesApp() {
 export function ActivityMonitorApp() {
   const [cpu, setCpu] = useState(() => Array.from({ length: 48 }, (_, i) => 20 + Math.round(Math.abs(Math.sin(i / 4)) * 30)));
   const [mem, setMem] = useState(() => Array.from({ length: 48 }, (_, i) => 40 + Math.round(Math.abs(Math.cos(i / 6)) * 18)));
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = useWindowField('paused', false);
   const [windows, setWindows] = useState(() => store.getState().windows);
 
   useEffect(() => {
@@ -229,6 +239,10 @@ export function ActivityMonitorApp() {
   const nowCpu = cpu[cpu.length - 1];
   const nowMem = mem[mem.length - 1];
 
+  useTileWidget({
+    cpu: nowCpu, mem: nowMem, windows: windows.length, samples: cpu.slice(-24), paused,
+  });
+
   return (
     <AppFrame
       appId="activity"
@@ -247,7 +261,7 @@ export function ActivityMonitorApp() {
           if (/pause|freeze/.test(q)) { setPaused(true); return 'Sampling paused.'; }
           if (/resume|start/.test(q)) { setPaused(false); return 'Sampling resumed.'; }
           if (/running|window/.test(q)) return windows.length
-            ? windows.map((w) => `- ${w.t} (workspace ${w.ws}${w.floating ? ', floating' : ''}${w.m ? ', minimized' : ''})`).join('\n')
+            ? windows.map((w) => `- ${w.t} (${placeLabel(windows, w.ws)}${w.floating ? ', floating' : ''}${w.m ? ', minimized' : ''})`).join('\n')
             : 'No windows open.';
           if (/cpu|load|memory/.test(q)) return `CPU ${nowCpu}%, memory ${nowMem}%, ${windows.length} windows.`;
           return null;
@@ -278,7 +292,7 @@ export function ActivityMonitorApp() {
             <div key={w.id} className="flex items-center gap-2 py-1">
               <span className="text-[12px] flex-1 truncate">{w.t}</span>
               <Muted className="text-[10px] font-mono app-hide-sm">{w.id}</Muted>
-              <Tag>{`ws ${w.ws}`}</Tag>
+              <Tag>{isRoom(w.ws) ? placeLabel(windows, w.ws) : `ws ${w.ws}`}</Tag>
               <Tag tone={w.floating ? 'accent' : 'default'}>{w.floating ? 'floating' : 'tiled'}</Tag>
             </div>
           ))}
@@ -297,7 +311,7 @@ const VOLUMES = [
 ];
 
 export function DiskUtilityApp() {
-  const [selected, setSelected] = useState(VOLUMES[0].name);
+  const [selected, setSelected] = useWindowField('volume', VOLUMES[0].name, (v) => VOLUMES.some((x) => x.name === v));
   const [scan, setScan] = useState(null);
   const vol = VOLUMES.find((v) => v.name === selected);
 
@@ -318,6 +332,15 @@ export function DiskUtilityApp() {
     { label: 'Media', pct: 0.22, tone: 'var(--theme-danger)' },
     { label: 'System', pct: 0.08, tone: 'var(--theme-text-muted)' },
   ];
+
+  useTileWidget({
+    name: vol.name,
+    total: vol.total,
+    used: vol.used,
+    scan,
+    // The bar above, in shades of the tile's own white.
+    parts: breakdown.map((b, i) => ({ width: b.pct * (vol.used / vol.total) * 100, shade: 1 - i * 0.22 })),
+  });
 
   return (
     <AppFrame
@@ -398,9 +421,9 @@ export function DiskUtilityApp() {
 /* ------------------------------------------------------------ Calculator */
 
 export function CalculatorApp() {
-  const [expr, setExpr] = useState('');
-  const [history, setHistory] = useState([]);
-  const [memory, setMemory] = useState(0);
+  const [expr, setExpr] = useWindowField('expr', '');
+  const [history, setHistory] = useWindowField('history', [], (v) => Array.isArray(v) && v.every((h) => isText(h?.expr)));
+  const [memory, setMemory] = useWindowField('memory', 0);
 
   const evaluate = (input) => {
     if (!/^[\d\s+\-*/().%]+$/.test(input)) throw new Error('only numbers and + - * / ( ) are allowed');
@@ -448,6 +471,8 @@ export function CalculatorApp() {
     e.preventDefault();
     rootRef.current.closest('[data-window]')?.focus({ preventScroll: true });
   };
+
+  useTileWidget({ expr, memory, last: history[0] ?? null });
 
   return (
     <AppFrame
@@ -536,11 +561,21 @@ export function CalculatorApp() {
 /* --------------------------------------------------------------- Weather */
 
 export function WeatherApp() {
-  const [unit, setUnit] = useState('F');
-  const [day, setDay] = useState(0);
+  const [unit, setUnit] = useWindowField('unit', 'F', oneOf('F', 'C'));
+  const [day, setDay] = useWindowField('day', 0, indexUnder(WEATHER.days.length));
   const w = WEATHER;
   const conv = (f) => (unit === 'F' ? f : Math.round(((f - 32) * 5) / 9));
   const selected = w.days[day];
+
+  useTileWidget({
+    temp: conv(w.now.temp),
+    unit,
+    condition: w.now.condition,
+    place: w.place,
+    day: selected.d,
+    hi: conv(selected.hi),
+    lo: conv(selected.lo),
+  });
 
   return (
     <AppFrame
@@ -626,10 +661,10 @@ const PLACES = [
 ];
 
 export function MapsApp() {
-  const [dest, setDest] = useState(PLACES[0]);
-  const [zoom, setZoom] = useState(1);
-  const [navigating, setNavigating] = useState(false);
-  const [step, setStep] = useState(0);
+  const [dest, setDest] = useWindowField('dest', PLACES[0], (v) => PLACES.some((p) => p.name === v?.name), { revive: (v) => PLACES.find((p) => p.name === v.name) });
+  const [zoom, setZoom] = useWindowField('zoom', 1, between(0.5, 2.01));
+  const [navigating, setNavigating] = useWindowField('navigating', false);
+  const [step, setStep] = useWindowField('step', 0, (v) => indexUnder(dest.steps.length)(v));
   useIntent('maps', ({ action, destination }) => {
     if (action !== 'navigate') return;
     setDest(PLACES.find((p) => p.name === destination) ?? PLACES[0]);
@@ -641,7 +676,7 @@ export function MapsApp() {
     if (!navigating) return undefined;
     const id = setInterval(() => setStep((s) => (s + 1 < dest.steps.length ? s + 1 : (setNavigating(false), 0))), 2200);
     return () => clearInterval(id);
-  }, [navigating, dest]);
+  }, [navigating, dest, setNavigating, setStep]);
 
   return (
     <AppFrame
@@ -737,8 +772,8 @@ export function MapsApp() {
 /* ------------------------------------------------------------------ News */
 
 export function NewsApp() {
-  const [selected, setSelected] = useState(NEWS[0]);
-  const [tag, setTag] = useState('All');
+  const [selected, setSelected] = useWindowField('story', NEWS[0], (v) => NEWS.some((n) => n.id === v?.id), { revive: (v) => NEWS.find((n) => n.id === v.id) });
+  const [tag, setTag] = useWindowField('tag', 'All', (v) => v === 'All' || NEWS.some((n) => n.tag === v));
   const [saved, setSaved] = useExampleState('news.saved', []);
   const [read, setRead] = useExampleState('news.read', [NEWS[0].id]);
 
@@ -746,6 +781,13 @@ export function NewsApp() {
   const list = tag === 'All' ? NEWS : NEWS.filter((n) => n.tag === tag);
 
   const open = (n) => { setSelected(n); setRead((prev) => (prev.includes(n.id) ? prev : [...prev, n.id])); };
+
+  useTileWidget({
+    title: selected.title,
+    source: selected.source,
+    time: selected.time,
+    unread: NEWS.length - read.length,
+  });
 
   return (
     <AppFrame
@@ -808,13 +850,13 @@ export function NewsApp() {
 /* -------------------------------------------------------------- Database */
 
 export function DatabaseApp() {
-  const [table, setTable] = useState('windows');
-  const [sql, setSql] = useState('SELECT * FROM windows;');
-  const [result, setResult] = useState(null);
-  const [runs, setRuns] = useState(0);
-  const [sortCol, setSortCol] = useState(null);
-  const [asc, setAsc] = useState(true);
-  const [selectedRow, setSelectedRow] = useState(null);
+  const [table, setTable] = useWindowField('table', 'windows', (v) => Object.hasOwn(DB_TABLES, v));
+  const [sql, setSql] = useWindowField('sql', 'SELECT * FROM windows;');
+  const [result, setResult] = useWindowField('result', null, (v) => v === null || typeof v?.ok === 'boolean');
+  const [runs, setRuns] = useWindowField('runs', 0);
+  const [sortCol, setSortCol] = useWindowField('sortCol', null, (v) => v === null || DB_TABLES[table].columns.includes(v));
+  const [asc, setAsc] = useWindowField('asc', true);
+  const [selectedRow, setSelectedRow] = useWindowField('selectedRow', null, (v) => v === null || Array.isArray(v), { revive: (v) => v && (DB_TABLES[table].rows.find((r) => JSON.stringify(r) === JSON.stringify(v)) ?? null) });
 
   const data = DB_TABLES[table];
   const rows = useMemo(() => {
@@ -836,6 +878,13 @@ export function DatabaseApp() {
     setResult({ ok: false, message: `No table named "${name || '?'}". Try: ${Object.keys(DB_TABLES).join(', ')}.` });
     return `No table named "${name || '?'}".`;
   };
+
+  useTileWidget({
+    table,
+    rows: rows.length,
+    first: rows.slice(0, 6).map((r) => r.slice(0, 2).join(' · ')),
+    error: result && !result.ok ? result.message : null,
+  });
 
   return (
     <AppFrame
@@ -946,7 +995,7 @@ const STOPPED = { startedAt: null, total: 0, laps: [] };
 
 export function ClockApp() {
   const [now, setNow] = useState(new Date());
-  const [tab, setTab] = useState('clock');
+  const [tab, setTab] = useWindowField('tab', 'clock', oneOf('clock', 'stopwatch'));
   const [watch, setWatch] = useExampleState('clock.stopwatch', STOPPED);
   const running = watch.startedAt !== null;
   const stopwatch = watch.total + (running ? Math.max(0, Date.now() - watch.startedAt) / 1000 : 0);
@@ -980,6 +1029,15 @@ export function ClockApp() {
   ];
   const shift = (h) => new Date(now.getTime() + h * 3600_000);
   const sw = `${String(Math.floor(stopwatch / 60)).padStart(2, '0')}:${String(Math.floor(stopwatch % 60)).padStart(2, '0')}.${String(Math.floor((stopwatch % 1) * 10))}`;
+
+  useTileWidget({
+    tab,
+    time: now.toLocaleTimeString(),
+    date: now.toDateString(),
+    stopwatch: sw,
+    running,
+    laps: laps.length,
+  }, { stopwatch: () => setRunning(!running) });
 
   return (
     <AppFrame
@@ -1085,14 +1143,16 @@ export const uid = () => Math.random().toString(36).slice(2, 8);`,
 };
 
 export function CodeEditorApp() {
-  const [file, setFile] = useState('bsp.js');
-  const [line, setLine] = useState(null);
+  const [file, setFile] = useWindowField('file', 'bsp.js', (v) => Object.hasOwn(CODE_FILES, v));
+  const [line, setLine] = useWindowField('line', null, (v) => v === null || (Number.isInteger(v) && v > 0));
   useIntent('code', ({ action, file: name }) => {
     if (action !== 'openRecent' || !(name in CODE_FILES)) return;
     setFile(name);
     setLine(null);
   });
   const lines = CODE_FILES[file].split('\n');
+
+  useTileWidget({ file, selected: line, lines });
 
   return (
     <AppFrame
@@ -1154,7 +1214,7 @@ export function CodeEditorApp() {
 export function PDFViewerApp() {
   const [page, setPage] = useExampleState('pdf.page', 12);
   useIntent('pdf', ({ action, page: at }) => { if (action === 'continue') setPage(at); });
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useWindowField('zoom', 1, between(0.5, 2.01));
   const total = 24;
 
   return (

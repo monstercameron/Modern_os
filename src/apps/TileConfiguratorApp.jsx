@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { TileInputs } from './TileInputs.jsx';
 import { TilePreview } from './TilePreview.jsx';
 import { useExampleState } from '../features/apps/exampleData.js';
+import { useTileWidget } from '../features/wm/tileWidget.js';
 
 /**
  * Widget Library Component
@@ -113,6 +114,8 @@ export function TileConfiguratorApp() {
       { id: 3, icon: 'Stop', text: 'Action 3', color: 'bg-red-600', enabled: true, span: { width: 1, height: 1 } }
     ]
   });
+
+  useTileWidget({ title: config.title, size: config.size, widgets: config.placedWidgets.length });
 
   const [draggedWidget, setDraggedWidget] = useState(null);
   const [dragCounter, setDragCounter] = useState(0);

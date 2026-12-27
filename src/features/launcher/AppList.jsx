@@ -13,6 +13,8 @@ import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import { ArrowUp } from 'lucide-react';
 import { useMotion } from '../../hooks/useMotion.js';
 import { wrapTab } from '../../utils/focus.js';
+import { holdFocus, keepsOpen } from './keepOpen.js';
+import { LaunchMark } from './LaunchFeedback.jsx';
 
 export const ALPHABET = ['#', ...'abcdefghijklmnopqrstuvwxyz'];
 
@@ -32,12 +34,12 @@ export function RoundButton({ icon, label, ...rest }) {
     <button
       type="button"
       data-round-button
-      className="group flex shrink-0 cursor-pointer items-center gap-2 text-[11px]"
+      className="group flex shrink-0 cursor-pointer items-center gap-2 text-[12px] whitespace-nowrap"
       style={{ color: 'var(--theme-text)' }}
       {...rest}
     >
       <span
-        className="grid h-7 w-7 place-items-center rounded-full border-2 group-hover:bg-[var(--theme-control-hover)] group-active:bg-[var(--theme-control-active)]"
+        className="grid h-[var(--start-control,32px)] w-[var(--start-control,32px)] place-items-center rounded-full border-2 group-hover:bg-[var(--theme-control-hover)] group-active:bg-[var(--theme-control-active)]"
         style={{ borderColor: 'var(--theme-text)' }}
         aria-hidden="true"
       >
@@ -168,9 +170,25 @@ export function AppList({ apps, badges, onOpen, onBack }) {
     section.querySelector('[data-app-row]')?.focus({ preventScroll: true });
   };
 
+  const launchRow = (row, app, keepOpen) => {
+    if (keepOpen) { onOpen(app, { keepOpen }); return; }
+    // The window flips open from the icon, as it does from a tile.
+    const r = row.firstElementChild.getBoundingClientRect();
+    onOpen(app, { tilePosition: { x: r.left, y: r.top, w: r.width, h: r.height } });
+  };
+
   const onKeyDown = (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const take = () => { e.preventDefault(); e.stopPropagation(); };
+    // Ctrl+Enter (Cmd on a Mac) on a row opens it and stays here. Pressed by
+    // hand, as not every browser makes a click of a modified Enter.
+    if (e.key === 'Enter' && keepsOpen(e) && !e.altKey) {
+      const row = e.target.closest?.('[data-app-row]');
+      if (!row) return;
+      take();
+      if (!e.repeat) launchRow(row, apps.find((a) => a.id === row.dataset.appRow), true);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
 
     if (e.key === 'Escape') {
       take();
@@ -229,13 +247,10 @@ export function AppList({ apps, badges, onOpen, onBack }) {
                   key={app.id}
                   type="button"
                   data-app-row={app.id}
-                  className="flex w-full cursor-pointer items-center gap-3 py-1 text-left text-[15px] hover:bg-[var(--theme-control-hover)]"
+                  className="relative flex w-full cursor-pointer items-center gap-3 py-1 text-left text-[15px] hover:bg-[var(--theme-control-hover)]"
                   style={{ color: 'var(--theme-text)' }}
-                  onClick={(e) => {
-                    // The window flips open from the icon, as it does from a tile.
-                    const r = e.currentTarget.firstElementChild.getBoundingClientRect();
-                    onOpen(app, { tilePosition: { x: r.left, y: r.top, w: r.width, h: r.height } });
-                  }}
+                  onMouseDown={holdFocus}
+                  onClick={(e) => launchRow(e.currentTarget, app, keepsOpen(e))}
                 >
                   <span className={`grid h-10 w-10 shrink-0 place-items-center text-white ${app.color}`}>
                     <app.icon size={20} aria-hidden="true" />
@@ -246,6 +261,7 @@ export function AppList({ apps, badges, onOpen, onBack }) {
                       {badges[app.id]}<span className="sr-only"> new</span>
                     </span>
                   )}
+                  <LaunchMark id={app.id} />
                 </button>
               ))}
             </section>

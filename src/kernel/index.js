@@ -37,9 +37,30 @@ const announce = (action, before, after) => {
       }
       break;
     }
-    case ActionTypes.WINDOW_CLOSE:
+    case ActionTypes.WINDOW_CLOSE: {
       eventBus.publish(TOPICS.WINDOW_CLOSE, { windowId: action.id });
+      // What was inside a snapshot tile closed with it.
+      if (before.windows.some((w) => w.id === action.id && w.room)) {
+        const left = new Set(after.windows.map((w) => w.id));
+        for (const w of before.windows) {
+          if (w.id !== action.id && !left.has(w.id)) {
+            eventBus.publish(TOPICS.WINDOW_CLOSE, { windowId: w.id });
+          }
+        }
+      }
       break;
+    }
+    case ActionTypes.SNAPSHOT_ADD: {
+      const had = new Set(before.windows.map((w) => w.id));
+      for (const w of after.windows) {
+        if (!had.has(w.id)) {
+          eventBus.publish(TOPICS.WINDOW_OPEN, {
+            windowId: w.id, appId: w.appId, appName: w.t, minimized: w.m,
+          });
+        }
+      }
+      break;
+    }
     case ActionTypes.WINDOW_MINIMIZE:
       eventBus.publish(TOPICS.WINDOW_MINIMIZE, { windowId: action.id });
       break;

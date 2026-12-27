@@ -90,6 +90,9 @@ export function useTileDrag(gridRef, { enabled, onReorder }) {
 
     const onMove = (e) => {
       if (!press || e.pointerId !== press.pointer) return;
+      // Held still long enough to lift, the tile is being placed, not reordered
+      // (features/wm/placeDrag.js). One that moved first cancels that hold.
+      if (!live && document.documentElement.dataset.placing === 'on') { stop(); return; }
       if (!live) {
         if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < THRESHOLD) return;
         if (gridRef.current?.hasAttribute('data-pinched')) { stop(); return; }

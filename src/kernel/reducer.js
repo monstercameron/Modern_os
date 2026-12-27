@@ -17,6 +17,9 @@ import { isSingleInstance, getMaxInstances } from '../config/manifests.js';
 import { ActionTypes as T } from './actions.js';
 import * as bsp from './layout/bsp.js';
 import { dock } from './layout/drop.js';
+import { enterView, followViews, viewPlaces, viewFrame, centreBounds } from './focusView.js';
+import { arranged as arrangedView, ringOf, placeInCentre, sendToRing } from './focusCentre.js';
+import { placeOnSide } from './focusArrange.js';
 import {
   ACTION as WA,
   readState,
@@ -24,6 +27,9 @@ import {
   applyState,
   participatesInLayout,
 } from './windowState.js';
+import {
+  isRoom, isSnapshot, workspaceKey, sameRealm, tileOf, pathTo, contentsOf, refusal, sweepRooms,
+} from './rooms.js';
 
 export const DEFAULT_WORKSPACE_COUNT = 5;
 
@@ -36,6 +42,10 @@ export const initialState = {
   splitPreference: null,
   /** Per-workspace BSP trees: { [workspaceIndex]: node|null } */
   layouts: {},
+  /** Workspaces in focus view: { [workspaceIndex]: { order } } (focusView.js). */
+  focusViews: {},
+  /** A focus view as it was left, to share its middle the same way again. */
+  focusMemory: {},
   workspaces: { current: 1, count: DEFAULT_WORKSPACE_COUNT },
   // The desktop boots to the start screen; a tiling desktop with no windows
   // would otherwise be a blank background.
@@ -236,6 +246,27 @@ function retile(state, workspace, { insertNextTo, dir } = {}) {
 function withTree(state, workspace, tree) {
   if (tree === (state.layouts[workspace] || null)) return state;
   return retile({ ...state, layouts: { ...state.layouts, [workspace]: tree } }, workspace);
+}
+
+/** Change the tree of a focus view's middle; a no-op if it is unchanged. */
+function withCentre(state, workspace, change) {
+  const view = state.focusViews[workspace];
+  const centre = change(view.centre);
+  if (centre === view.centre) return state;
+  const next = arrangedView(view, centre, ringOf(view));
+  return { ...state, focusViews: { ...state.focusViews, [workspace]: next } };
+}
+
+/** The id a focus view knows a window's slot by. */
+const slotIdOf = (state, workspace, id) => bsp.find(state.layouts[workspace] || null, id)?.id;
+
+/** In focus view a window moves among the tiles sharing the middle. */
+function moveInCentre(state, win, direction) {
+  const view = state.focusViews[win.ws];
+  const id = slotIdOf(state, win.ws, win.id);
+  const parts = centreBounds(view.centre, viewFrame(view, state.env).centre, state.env.gap);
+  const next = pickNeighbour([...parts].map(([slot, r]) => ({ id: slot, ...r })), id, direction);
+  return next ? withCentre(state, win.ws, (tree) => bsp.swap(tree, id, next)) : state;
 }
 
 /** Retile every workspace that holds windows — used on viewport resize. */
@@ -471,12 +502,22 @@ function surface(state) {
   for (const [ws, stored] of Object.entries(state.layouts)) {
     let tree = stored;
     for (const w of state.windows) {
-      if (w.sn === SN.FULL && !w.m && w.ws === Number(ws)) tree = bsp.show(tree, w.id);
+      if (w.sn === SN.FULL && !w.m && String(w.ws) === ws) tree = bsp.show(tree, w.id);
     }
     if (state.activeId) tree = bsp.show(tree, state.activeId);
     if (tree !== stored) layouts = { ...layouts, [ws]: tree };
   }
   return layouts === state.layouts ? state : { ...state, layouts };
+}
+
+/** Never left inside a snapshot that is gone: back to the nearest place above. */
+function stranded(prev, state) {
+  const { current } = state.workspaces;
+  if (!isRoom(current) || tileOf(state.windows, current)) return state;
+  const trail = pathTo(prev.windows, current);
+  const above = [...trail].reverse()
+    .find((tile) => !isRoom(tile.ws) || tileOf(state.windows, tile.ws));
+  return reconcileActive({ ...state, workspaces: { ...state.workspaces, current: above?.ws ?? 1 } });
 }
 
 function settle(prev, next) {
@@ -485,9 +526,10 @@ function settle(prev, next) {
   const wsChanged = next.workspaces.current !== prev.workspaces.current;
 
   let state = windowsChanged ? followParents(prev, next) : next;
-  if (windowsChanged) state = forgetDeparted(prev, state);
+  if (windowsChanged) state = stranded(prev, forgetDeparted(prev, state));
   if (windowsChanged || wsChanged || state.activeId !== prev.activeId) state = uncover(state);
   state = surface(state);
+  state = followViews(prev, state);
   if (state.windows !== prev.windows) state = trackMinimized(restack(dropStaleBehind(state)));
 
   // Changing what is on screen must never leave a blank one.
@@ -514,7 +556,12 @@ function apply(state, action) {
       const { app, init } = action;
       if (!app) return state;
 
-      const onThisApp = state.windows.filter((w) => w.appId === app.id);
+      // Each snapshot is a desktop of its own, with its own windows of an app.
+      const onThisApp = state.windows.filter(
+        (w) => w.appId === app.id && sameRealm(w.ws, state.workspaces.current),
+      );
+      // Opened from the start screen to stay there, ready for the next one.
+      const launcherOpen = !!action.keepLauncher && state.launcherOpen;
 
       /*
        * Single-instance apps focus the window they already have — and go to it.
@@ -529,12 +576,14 @@ function apply(state, action) {
        */
       if (isSingleInstance(app.id) && onThisApp.length > 0) {
         const existing = onThisApp[0];
+        // Staying on the start screen means staying on this workspace too.
+        if (action.keepLauncher && existing.ws !== state.workspaces.current) return state;
         const restored = mapWindow(state, existing.id, (w) => ({ ...w, m: false }));
         const followed = {
           ...restored,
           workspaces: { ...restored.workspaces, current: existing.ws },
           activeId: existing.id,
-          launcherOpen: false,
+          launcherOpen,
         };
         return reconcileActive(bringForward(retile(followed, existing.ws), existing.id));
       }
@@ -577,7 +626,7 @@ function apply(state, action) {
       const withWindow = {
         ...state,
         windows: [...state.windows, win],
-        launcherOpen: false,
+        launcherOpen,
         badges: clearBadgeState(state.badges, app.id),
         splitPreference: null,
       };
@@ -631,17 +680,25 @@ function apply(state, action) {
     case T.WINDOW_CLOSE: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target) return state;
-      // A window's children go with it.
+      // A window's children go with it, and everything inside a snapshot tile.
       const gone = descendants(state.windows, action.id).add(action.id);
+      for (const w of state.windows) {
+        if (gone.has(w.id) && isSnapshot(w)) {
+          for (const inner of contentsOf(state.windows, w.id)) gone.add(inner.id);
+        }
+      }
       const windows = state.windows.filter((w) => !gone.has(w.id));
+      const inside = pathTo(state.windows, state.workspaces.current).some((t) => gone.has(t.id));
+      const current = inside ? target.ws : state.workspaces.current;
       // Closing the last visible window falls back to the start screen rather
       // than leaving an empty background with no way in.
-      const emptyNow = !hasVisibleWindows(windows, state.workspaces.current);
-      let next = reconcileActive({
+      const emptyNow = !hasVisibleWindows(windows, current);
+      let next = reconcileActive(sweepRooms({
         ...state,
         windows,
+        workspaces: inside ? { ...state.workspaces, current } : state.workspaces,
         launcherOpen: state.launcherOpen || emptyNow,
-      }, bsp.heir(state.layouts[target.ws] || null, action.id));
+      }), bsp.heir(state.layouts[target.ws] || null, action.id));
       // The sibling of a closed window reclaims its space.
       for (const ws of new Set(state.windows.filter((w) => gone.has(w.id)).map((w) => w.ws))) {
         next = retile(next, ws);
@@ -662,6 +719,8 @@ function apply(state, action) {
        * fullscreen window is not lifted over the floaters above it.
        */
       if (action.keepLayers && target.behindTiles) return state;
+      // Nor does passing over something lead in or out of a snapshot.
+      if (action.keepLayers && !sameRealm(target.ws, state.workspaces.current)) return state;
       const show = !action.keepLayers
         ? bringForward
         : target.sn === SN.FULL ? (s) => s : restack;
@@ -707,6 +766,70 @@ function apply(state, action) {
         && next.windows.every((w, i) => w.z === state.windows[i].z
           && w.behindTiles === state.windows[i].behindTiles);
       return unchanged ? state : { ...next, activeId: top };
+    }
+
+    // ---------- focus view ----------
+    case T.FOCUS_VIEW_SET: {
+      const ws = state.workspaces.current;
+      const open = !!state.focusViews[ws];
+      const on = action.on ?? !open;
+      if (on === open) return state;
+      if (!on) {
+        const focusViews = { ...state.focusViews };
+        delete focusViews[ws];
+        return { ...state, focusViews, focusMemory: { ...state.focusMemory, [ws]: state.focusViews[ws] } };
+      }
+      const view = enterView(state, ws);
+      if (!view) return state;
+      // Going to the tiles: the middle one takes focus, over any floaters.
+      const id = view.at;
+      return bringForward({ ...state, focusViews: { ...state.focusViews, [ws]: view }, activeId: id }, id);
+    }
+
+    case T.FOCUS_VIEW_PLACE: {
+      const ws = state.workspaces.current;
+      const view = state.focusViews[ws];
+      const id = slotIdOf(state, ws, action.id);
+      const target = action.targetId == null ? view?.at : slotIdOf(state, ws, action.targetId);
+      if (!view || !id || !target || !bsp.has(view.centre, target)) return state;
+      let { side } = action;
+      if (!side) {
+        // Asked for by name: beside the one in use, halving its longer side as it
+        // will be once the ring has a tile fewer.
+        if (bsp.has(view.centre, id)) return state;
+        const { centre } = viewFrame(placeInCentre(view, id, target, 'right'), state.env);
+        const r = centreBounds(view.centre, centre, state.env.gap).get(target);
+        side = r.w >= r.h ? 'right' : 'bottom';
+      }
+      const placed = placeInCentre(view, id, target, side);
+      if (placed === view) return state;
+      return bringForward({ ...state, focusViews: { ...state.focusViews, [ws]: placed }, activeId: id }, id);
+    }
+
+    case T.FOCUS_VIEW_SIDE: {
+      const ws = state.workspaces.current;
+      const view = state.focusViews[ws];
+      if (!view) return state;
+      const placed = placeOnSide(view, viewFrame(view, state.env), state.env, state.layouts[ws], action);
+      return placed === view ? state : { ...state, focusViews: { ...state.focusViews, [ws]: placed } };
+    }
+
+    case T.FOCUS_VIEW_REMOVE: {
+      const ws = state.workspaces.current;
+      const view = state.focusViews[ws];
+      const id = slotIdOf(state, ws, action.id);
+      if (!view || !id) return state;
+      let sent = sendToRing(view, id, action.seat);
+      if (sent === view) return state;
+      if (view.at === id) {
+        // The middle tile used most lately takes over.
+        const z = new Map(state.windows.map((w) => [w.id, w.z]));
+        const at = bsp.ids(sent.centre).reduce((top, other) => (z.get(other) > z.get(top) ? other : top));
+        sent = { ...sent, at };
+      }
+      const next = { ...state, focusViews: { ...state.focusViews, [ws]: sent } };
+      const held = bsp.members(bsp.find(state.layouts[ws], id)).includes(state.activeId);
+      return held ? bringForward({ ...next, activeId: sent.at }, sent.at) : next;
     }
 
     // ---------- display state ----------
@@ -842,6 +965,10 @@ function apply(state, action) {
     case T.WINDOW_RESIZE_TILE: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target || !step(target, WA.RESIZE_TILE)) return state;
+      if (state.focusViews[target.ws]) {
+        const slot = slotIdOf(state, target.ws, action.id);
+        return withCentre(state, target.ws, (tree) => bsp.resizeDirection(tree, slot, action.direction));
+      }
       const current = state.layouts[target.ws] || null;
       const tree = bsp.resizeDirection(current, action.id, action.direction);
       if (tree === current) return state;
@@ -865,8 +992,10 @@ function apply(state, action) {
         (w) => w.ws === state.workspaces.current && !w.m && !behind.has(w.id) && !w.behindTiles
       );
       if (here.length < 2 || !state.activeId) return state;
+      const view = state.focusViews[state.workspaces.current];
+      const drawn = view && viewPlaces(view, state.layouts[state.workspaces.current], state.env);
       const next = pickNeighbour(
-        here.map((w) => ({ id: w.id, ...w.b })),
+        here.map((w) => ({ id: w.id, ...(w.sn !== SN.FULL && drawn?.get(w.id)?.slot || w.b) })),
         state.activeId,
         action.direction
       );
@@ -882,6 +1011,7 @@ function apply(state, action) {
     case T.WINDOW_MOVE_DIRECTION: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target || !isTiled(target)) return state;
+      if (state.focusViews[target.ws]) return moveInCentre(state, target, action.direction);
       const behind = new Set(bsp.buried(state.layouts[target.ws] || null));
       const here = state.windows.filter(
         (w) => w.ws === target.ws && isTiled(w) && !behind.has(w.id)
@@ -907,7 +1037,7 @@ function apply(state, action) {
     case T.WINDOW_DOCK: {
       const source = state.windows.find((w) => w.id === action.id);
       const target = state.windows.find((w) => w.id === action.targetId);
-      if (!source || !target || source.ws !== target.ws) return state;
+      if (!source || !target || source.ws !== target.ws || state.focusViews[source.ws]) return state;
       if (!isTiled(source) || !isTiled(target)) return state;
       const tree = state.layouts[source.ws] || null;
       const docked = dock(tree, source.id, target.id, action.side);
@@ -973,6 +1103,10 @@ function apply(state, action) {
     case T.LAYOUT_TOGGLE_SPLIT: {
       const target = state.windows.find((w) => w.id === action.id);
       if (!target || !isTiled(target)) return state;
+      if (state.focusViews[target.ws]) {
+        const slot = slotIdOf(state, target.ws, action.id);
+        return withCentre(state, target.ws, (tree) => bsp.toggleDir(tree, slot));
+      }
       return withTree(state, target.ws, bsp.toggleDir(state.layouts[target.ws] || null, action.id));
     }
 
@@ -980,12 +1114,16 @@ function apply(state, action) {
     case T.LAYOUT_EQUALIZE: {
       const ws = state.workspaces.current;
       const change = action.type === T.LAYOUT_ROTATE ? bsp.rotate : bsp.equalize;
+      if (state.focusViews[ws]) return withCentre(state, ws, change);
       return withTree(state, ws, change(state.layouts[ws] || null));
     }
 
     case T.LAYOUT_SET_RATIO: {
       const { workspace, path, ratio } = action;
       if (typeof path !== 'string' || !Number.isFinite(ratio)) return state;
+      if (state.focusViews[workspace]) {
+        return withCentre(state, workspace, (tree) => bsp.setRatio(tree, path, ratio));
+      }
       return withTree(state, workspace, bsp.setRatio(state.layouts[workspace] || null, path, ratio));
     }
 
@@ -1077,7 +1215,9 @@ function apply(state, action) {
     // ---------- workspaces ----------
     case T.WORKSPACE_SWITCH: {
       const { count } = state.workspaces;
-      const target = Math.min(Math.max(1, action.workspace), count);
+      const wanted = action.workspace;
+      if (isRoom(wanted) && !tileOf(state.windows, wanted)) return state;
+      const target = isRoom(wanted) ? wanted : Math.min(Math.max(1, wanted), count);
       const occupied = hasVisibleWindows(state.windows, target);
       // Picking the workspace you are already on means "back to my windows".
       if (target === state.workspaces.current) {
@@ -1087,9 +1227,12 @@ function apply(state, action) {
             ? { ...state, launcherOpen: true }
             : state;
       }
+      // Coming out of a snapshot, the tile gone in by has the focus.
+      const through = pathTo(state.windows, state.workspaces.current).find((t) => t.ws === target);
       // An empty workspace shows the start screen rather than a blank void.
       return reconcileActive({
         ...state,
+        ...(through && { activeId: through.id }),
         workspaces: { ...state.workspaces, current: target },
         launcherOpen: !occupied,
         tiles: occupied ? { ...state.tiles, editMode: false } : state.tiles,
@@ -1099,8 +1242,12 @@ function apply(state, action) {
     case T.WORKSPACE_SET_COUNT: {
       const count = Math.max(1, action.count);
       // Windows on workspaces that no longer exist come back to the last one.
-      const windows = state.windows.map((w) => (w.ws > count ? { ...w, ws: count } : w));
-      const current = Math.min(state.workspaces.current, count);
+      const windows = state.windows.map(
+        (w) => (!isRoom(w.ws) && w.ws > count ? { ...w, ws: count } : w),
+      );
+      const current = isRoom(state.workspaces.current)
+        ? state.workspaces.current
+        : Math.min(state.workspaces.current, count);
 
       /*
        * The trees have to move with them. Shrinking 5 to 2 used to leave the
@@ -1112,7 +1259,7 @@ function apply(state, action) {
       const layouts = {};
       const orphaned = [];
       for (const [ws, tree] of Object.entries(state.layouts)) {
-        if (Number(ws) <= count) layouts[ws] = tree;
+        if (isRoom(workspaceKey(ws)) || Number(ws) <= count) layouts[ws] = tree;
         else orphaned.push(...bsp.leaves(tree).filter((l) => l.stack));
       }
 
@@ -1131,10 +1278,14 @@ function apply(state, action) {
 
     case T.WINDOW_MOVE_TO_WORKSPACE: {
       const { count } = state.workspaces;
-      const target = Math.min(Math.max(1, action.workspace), count);
+      const wanted = action.workspace;
+      if (isRoom(wanted) && !tileOf(state.windows, wanted)) return state;
+      const target = isRoom(wanted) ? wanted : Math.min(Math.max(1, wanted), count);
       const origin = state.windows.find((w) => w.id === action.id);
       // Moving to where it already is must not cost the window its slot.
       if (!origin || origin.ws === target) return state;
+      // Never into itself, too deep, or past what that desktop may have open.
+      if (refusal(state.windows, origin, target)) return state;
       const moved = mapWindow(state, action.id, (w) => ({ ...w, ws: target }));
 
       // The window leaves the old workspace's tree and joins the new one's.
@@ -1201,6 +1352,98 @@ function apply(state, action) {
       const index = node.stack.indexOf(node.id) + (action.step ?? 1);
       const id = node.stack[((index % count) + count) % count];
       return apply(state, { type: T.WINDOW_FOCUS, id });
+    }
+
+    // ---------- snapshots ----------
+    case T.SNAPSHOT_ADD: {
+      const { app, id, room, origin, contents } = action;
+      const ws = action.workspace ?? state.workspaces.current;
+      const there = isRoom(ws)
+        ? !!tileOf(state.windows, ws)
+        : Number.isInteger(ws) && ws >= 1 && ws <= state.workspaces.count;
+      if (!app || !id || !isRoom(room) || !there) return state;
+
+      const win = {
+        id,
+        appId: app.id,
+        ws,
+        room,
+        t: String(action.name ?? '').trim().slice(0, 80) || app.title,
+        icon: app.icon,
+        ax: acc(app.color),
+        b: tilingArea(state),
+        sn: SN.NONE,
+        z: 1000,
+        m: false,
+        floating: false,
+        instanceCount: 1,
+        ...(origin && { origin }),
+      };
+      const windows = [...state.windows, win, ...(contents?.windows ?? [])];
+      const tiles = state.windows.filter((w) => isSnapshot(w) && sameRealm(w.ws, ws));
+      if (tiles.length >= getMaxInstances(app.id) || refusal(windows, win, ws)) return state;
+
+      const at = state.windows.find((w) => w.id === action.targetId && w.ws === ws && isTiled(w));
+      let tiled = retile(
+        {
+          ...state,
+          windows,
+          layouts: { ...state.layouts, ...contents?.layouts },
+          focusViews: { ...state.focusViews, ...contents?.focusViews },
+          focusMemory: { ...state.focusMemory, ...contents?.focusMemory },
+          minimizedOrder: [...state.minimizedOrder, ...(contents?.hidden ?? [])],
+          splitPreference: null,
+        },
+        ws,
+        { insertNextTo: at?.id ?? state.activeId, dir: at ? undefined : state.splitPreference },
+      );
+      // Given a spot: one side of that tile, or stacked on it.
+      if (at && action.side && !state.focusViews[ws]) {
+        const tree = tiled.layouts[ws];
+        tiled = withTree(tiled, ws, action.side === 'center'
+          ? bsp.stackOnto(tree, id, at.id)
+          : dock(tree, id, at.id, action.side));
+      }
+      for (const key of Object.keys(contents?.layouts ?? {})) tiled = retile(tiled, workspaceKey(key));
+      if (ws !== state.workspaces.current) return tiled;
+      return reconcileActive(bringForward({ ...tiled, activeId: id, launcherOpen: false }, id));
+    }
+
+    case T.SNAPSHOT_ENTER: {
+      const tile = state.windows.find((w) => w.id === action.id);
+      if (!isSnapshot(tile) || state.workspaces.current === tile.room) return state;
+      const occupied = hasVisibleWindows(state.windows, tile.room);
+      return reconcileActive({
+        ...state,
+        workspaces: { ...state.workspaces, current: tile.room },
+        // The one last used in there has the highest z.
+        activeId: null,
+        launcherOpen: !occupied,
+        splitPreference: null,
+        tiles: { ...state.tiles, editMode: false },
+      });
+    }
+
+    case T.SNAPSHOT_LEAVE: {
+      const path = pathTo(state.windows, state.workspaces.current);
+      const to = action.to ?? path[path.length - 1]?.ws;
+      const through = path.find((t) => t.ws === to);
+      if (!through) return state;
+      return reconcileActive({
+        ...state,
+        workspaces: { ...state.workspaces, current: to },
+        activeId: through.id,
+        launcherOpen: false,
+        splitPreference: null,
+        tiles: { ...state.tiles, editMode: false },
+      });
+    }
+
+    case T.SNAPSHOT_RENAME: {
+      const tile = state.windows.find((w) => w.id === action.id);
+      const name = String(action.name ?? '').trim().slice(0, 80);
+      if (!isSnapshot(tile) || !name || tile.t === name) return state;
+      return mapWindow(state, action.id, (w) => ({ ...w, t: name }));
     }
 
     // ---------- launcher ----------

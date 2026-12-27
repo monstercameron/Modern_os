@@ -30,6 +30,8 @@ export const CONTEXT_TYPES = {
   WINDOW: 'window',             // Right-click on window titlebar/chrome
   BROWSER: 'browser',           // Right-click on browser content area
   BROWSER_LINK: 'browser-link', // Right-click on a link in browser
+  LAYOUT_TILE: 'layout-tile',   // Right-click on a saved layout's tile
+  SNAPSHOT_TILE: 'snapshot-tile', // Right-click on a snapshot placed on a desktop
 };
 
 // Menu item actions
@@ -54,6 +56,9 @@ export const MENU_ACTIONS = {
   SNAP_TOP: 'snapTop',
   SNAP_BOTTOM: 'snapBottom',
   CENTER: 'centerOnScreen',
+  FOCUS_ADD: 'focusAdd',
+  FOCUS_REMOVE: 'focusRemove',
+  FOCUS_SIDE: 'focusSide',
   MOVE: 'move',
   RESIZE: 'resize',
   ABOUT: 'about',
@@ -89,6 +94,24 @@ export const MENU_ACTIONS = {
   OPEN_LINK: 'openLink',
   OPEN_LINK_NEW_TAB: 'openLinkNewTab',
   COPY_LINK: 'copyLink',
+
+  // A start screen tile, put at a chosen spot (features/wm/placeDrag.js)
+  PLACE_IN_LAYOUT: 'placeInLayout',
+
+  // Saved layouts
+  SAVE_LAYOUT: 'saveLayout',
+  RENAME_LAYOUT: 'renameLayout',
+  UPDATE_LAYOUT: 'updateLayout',
+  DELETE_LAYOUT: 'deleteLayout',
+  /** Into another saved layout; the item's `run` does it. */
+  EMBED_LAYOUT: 'embedLayout',
+
+  // Snapshots on a desktop
+  ADD_SNAPSHOT: 'addSnapshot',
+  ADD_LAYOUT_TILE: 'addLayoutTile',
+  RENAME_SNAPSHOT: 'renameSnapshot',
+  /** Into a snapshot, or up out of one; the item's `run` does it. */
+  MOVE_LAYER: 'moveLayer',
 };
 
 const TILE_SIZE_PRESETS = [
@@ -110,6 +133,15 @@ const CENTER_ITEM = {
   id: 'center', label: 'Center on screen', action: MENU_ACTIONS.CENTER, icon: '◎', condition: 'centerable',
 };
 
+/** Only offered where the workspace has windows (metadata.canSaveLayout). */
+const SAVE_LAYOUT_ITEM = {
+  id: 'saveLayout', label: 'Save layout…', action: MENU_ACTIONS.SAVE_LAYOUT, icon: '⊞', condition: 'canSaveLayout',
+};
+
+const ADD_SNAPSHOT_ITEM = {
+  id: 'addSnapshot', label: 'Add snapshot here…', action: MENU_ACTIONS.ADD_SNAPSHOT, icon: '❏',
+};
+
 /** Says what Float will do, by the app's window (see features/wm/floatApp). */
 const FLOAT_LABELS = {
   none: 'Open Floating',
@@ -125,6 +157,8 @@ const CONTEXT_MENU_DEFINITIONS = {
     { id: 'refresh', label: 'Refresh', action: MENU_ACTIONS.REFRESH, icon: '🔄' },
     { id: 'separator-1', type: 'separator' },
     { id: 'newFolder', label: 'New Folder', action: MENU_ACTIONS.NEW_FOLDER, icon: '📁' },
+    SAVE_LAYOUT_ITEM,
+    ADD_SNAPSHOT_ITEM,
     { id: 'separator-2', type: 'separator' },
     { id: 'settings', label: 'Settings', action: MENU_ACTIONS.SETTINGS, icon: '⚙️' },
   ],
@@ -134,6 +168,8 @@ const CONTEXT_MENU_DEFINITIONS = {
     { id: 'separator-1', type: 'separator' },
     { id: 'tileView', label: 'Tile Windows Horizontally', action: MENU_ACTIONS.TILE_VIEW, icon: '⊞' },
     { id: 'cascade', label: 'Cascade Windows', action: MENU_ACTIONS.CASCADE_WINDOWS, icon: '↘️' },
+    SAVE_LAYOUT_ITEM,
+    ADD_SNAPSHOT_ITEM,
     { id: 'separator-2', type: 'separator' },
     { id: 'settings', label: 'Taskbar Settings', action: MENU_ACTIONS.SETTINGS, icon: '⚙️' },
   ],
@@ -142,24 +178,54 @@ const CONTEXT_MENU_DEFINITIONS = {
     { id: 'minimize', label: 'Minimize', action: MENU_ACTIONS.MINIMIZE, icon: '−' },
     { id: 'maximize', label: 'Maximize', action: MENU_ACTIONS.MAXIMIZE, icon: '□' },
     CENTER_ITEM,
+    // "Move into …" and "Move up a layer" (metadata.layerMenu).
+    { id: 'layer-slot', slot: 'layerMenu' },
     { id: 'separator-1', type: 'separator' },
+    SAVE_LAYOUT_ITEM,
     { id: 'close', label: 'Close', action: MENU_ACTIONS.CLOSE, icon: '✕' },
   ],
   
   [CONTEXT_TYPES.WINDOW]: [
-    { id: 'minimize', label: 'Minimize', action: MENU_ACTIONS.MINIMIZE, icon: '−', condition: 'notMinimized' },
+    // Focus view: in or out of the middle. `focusSeat` says where the tile is.
+    { id: 'focusAdd', label: 'Add to center', action: MENU_ACTIONS.FOCUS_ADD, icon: '⊕', condition: 'focusRing' },
+    { id: 'focusRemove', label: 'Send to ring', action: MENU_ACTIONS.FOCUS_REMOVE, icon: '⊖', condition: 'focusCentre' },
+    {
+      id: 'focusSide',
+      label: 'Move to side',
+      icon: '◫',
+      condition: 'focusRing',
+      submenu: [
+        { id: 'sideTop', label: 'Top', action: MENU_ACTIONS.FOCUS_SIDE, icon: '▲', side: 'top' },
+        { id: 'sideRight', label: 'Right', action: MENU_ACTIONS.FOCUS_SIDE, icon: '▶', side: 'right' },
+        { id: 'sideBottom', label: 'Bottom', action: MENU_ACTIONS.FOCUS_SIDE, icon: '▼', side: 'bottom' },
+        { id: 'sideLeft', label: 'Left', action: MENU_ACTIONS.FOCUS_SIDE, icon: '◀', side: 'left' },
+        { id: 'separator-side', type: 'separator' },
+        { id: 'sideEarlier', label: 'Earlier on this side', action: MENU_ACTIONS.FOCUS_SIDE, step: -1 },
+        { id: 'sideLater', label: 'Later on this side', action: MENU_ACTIONS.FOCUS_SIDE, step: 1 },
+        { id: 'separator-side-auto', type: 'separator' },
+        {
+          id: 'sideTopLeft', label: 'Arrange along top and left', action: MENU_ACTIONS.FOCUS_SIDE,
+          icon: '◰', preset: ['top', 'left'],
+        },
+        { id: 'sideAuto', label: 'Arrange sides automatically', action: MENU_ACTIONS.FOCUS_SIDE },
+      ],
+    },
+    { id: 'separator-focus', type: 'separator', condition: 'focusSeat' },
+    { id: 'minimize', label: 'Minimize', action: MENU_ACTIONS.MINIMIZE, icon: '−', condition: 'canMinimize' },
     { id: 'maximize', label: 'Maximize', action: MENU_ACTIONS.MAXIMIZE, icon: '□', condition: 'notMaximized' },
     { id: 'restore', label: 'Restore', action: MENU_ACTIONS.RESTORE, icon: '🔻', condition: 'maximized' },
-    { id: 'separator-1', type: 'separator' },
-    { id: 'snapLeft', label: 'Snap Left', action: MENU_ACTIONS.SNAP_LEFT, icon: '◀' },
-    { id: 'snapRight', label: 'Snap Right', action: MENU_ACTIONS.SNAP_RIGHT, icon: '▶' },
-    { id: 'snapTop', label: 'Snap Top', action: MENU_ACTIONS.SNAP_TOP, icon: '▲' },
-    { id: 'snapBottom', label: 'Snap Bottom', action: MENU_ACTIONS.SNAP_BOTTOM, icon: '▼' },
+    { id: 'separator-1', type: 'separator', condition: 'canSnap' },
+    { id: 'snapLeft', label: 'Snap Left', action: MENU_ACTIONS.SNAP_LEFT, icon: '◀', condition: 'canSnap' },
+    { id: 'snapRight', label: 'Snap Right', action: MENU_ACTIONS.SNAP_RIGHT, icon: '▶', condition: 'canSnap' },
+    { id: 'snapTop', label: 'Snap Top', action: MENU_ACTIONS.SNAP_TOP, icon: '▲', condition: 'canSnap' },
+    { id: 'snapBottom', label: 'Snap Bottom', action: MENU_ACTIONS.SNAP_BOTTOM, icon: '▼', condition: 'canSnap' },
     CENTER_ITEM,
+    { id: 'layer-slot', slot: 'layerMenu' },
     { id: 'separator-2', type: 'separator' },
     { id: 'move', label: 'Move', action: MENU_ACTIONS.MOVE, icon: '✥', condition: 'notFullscreen' },
     { id: 'resize', label: 'Resize', action: MENU_ACTIONS.RESIZE, icon: '⤡', condition: 'notFullscreen' },
     { id: 'separator-3', type: 'separator' },
+    SAVE_LAYOUT_ITEM,
     { id: 'about', label: 'About', action: MENU_ACTIONS.ABOUT, icon: 'ℹ️' },
     { id: 'close', label: 'Close', action: MENU_ACTIONS.CLOSE, icon: '✕' },
   ],
@@ -167,6 +233,7 @@ const CONTEXT_MENU_DEFINITIONS = {
   [CONTEXT_TYPES.TILE]: [
     { id: 'open', label: 'Open', action: MENU_ACTIONS.OPEN, icon: '▶' },
     { id: 'float', label: FLOAT_LABELS.none, action: MENU_ACTIONS.FLOAT, icon: '❐' },
+    { id: 'place', label: 'Place in layout…', action: MENU_ACTIONS.PLACE_IN_LAYOUT, icon: '◧' },
     { id: 'separator-1', type: 'separator' },
     {
       id: 'resize-menu',
@@ -202,6 +269,35 @@ const CONTEXT_MENU_DEFINITIONS = {
     { id: 'openLinkNewTab', label: 'Open in New Tab', action: MENU_ACTIONS.OPEN_LINK_NEW_TAB, icon: '📑' },
     { id: 'separator-1', type: 'separator' },
     { id: 'copyLink', label: 'Copy Link', action: MENU_ACTIONS.COPY_LINK, icon: '📋' },
+  ],
+
+  [CONTEXT_TYPES.SNAPSHOT_TILE]: [
+    { id: 'open', label: 'Open', action: MENU_ACTIONS.OPEN, icon: '▶' },
+    { id: 'rename', label: 'Rename…', action: MENU_ACTIONS.RENAME_SNAPSHOT, icon: '✎' },
+    { id: 'separator-1', type: 'separator' },
+    { id: 'float', label: 'Float or tile', action: MENU_ACTIONS.FLOAT, icon: '❐' },
+    { id: 'layer-slot', slot: 'layerMenu' },
+    { id: 'separator-2', type: 'separator' },
+    { id: 'close', label: 'Close', action: MENU_ACTIONS.CLOSE, icon: '✕' },
+  ],
+
+  [CONTEXT_TYPES.LAYOUT_TILE]: [
+    { id: 'open', label: 'Open', action: MENU_ACTIONS.OPEN, icon: '▶' },
+    {
+      id: 'addTile', label: 'Add to the desktop as a tile', action: MENU_ACTIONS.ADD_LAYOUT_TILE,
+      icon: '❏',
+    },
+    { id: 'place', label: 'Place in layout…', action: MENU_ACTIONS.PLACE_IN_LAYOUT, icon: '◧' },
+    // "Embed in another layout" (metadata.embedMenu, features/layouts/embedMenu.js).
+    { id: 'embed-slot', slot: 'embedMenu' },
+    { id: 'separator-1', type: 'separator' },
+    { id: 'rename', label: 'Rename…', action: MENU_ACTIONS.RENAME_LAYOUT, icon: '✎' },
+    {
+      id: 'update', label: 'Update with current arrangement', action: MENU_ACTIONS.UPDATE_LAYOUT, icon: '⟳',
+      condition: 'canSaveLayout',
+    },
+    { id: 'separator-2', type: 'separator' },
+    { id: 'delete', label: 'Delete', action: MENU_ACTIONS.DELETE_LAYOUT, icon: '✕' },
   ],
 };
 
@@ -270,6 +366,13 @@ function resolveItems(definitions, metadata) {
     switch (condition) {
       case 'notMinimized':
         return !isMinimized;
+      // The focus view keeps every window in sight, so it offers to hide none.
+      case 'canMinimize':
+        return !isMinimized && !metadata.focusView;
+      // A tile's place there is the view's, and a snap would only pull it out.
+      // A window floating over the view is placed as anywhere else.
+      case 'canSnap':
+        return !metadata.focusView || !!metadata.isFloating;
       case 'minimized':
         return isMinimized;
       case 'notMaximized':
@@ -281,8 +384,16 @@ function resolveItems(definitions, metadata) {
       case 'notFullscreen':
         return !isFullscreen;
       // Tiles are the layout's to place, and a maximized window fills the screen.
+      case 'focusRing':
+        return metadata.focusSeat === 'ring';
+      case 'focusCentre':
+        return metadata.focusSeat === 'centre';
+      case 'focusSeat':
+        return !!metadata.focusSeat;
       case 'centerable':
         return !!metadata.isFloating && !isMaximized;
+      case 'canSaveLayout':
+        return !!metadata.canSaveLayout;
       default:
         return true;
     }

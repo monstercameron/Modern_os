@@ -1,11 +1,23 @@
-import React, { useRef, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { motion } from 'framer-motion';
 import { useKernel, dispatch, actions, select } from '../../kernel/index.js';
 import keymap, { MOD_CHOICES } from '../../services/keymap.js';
-import { useDropWorkspace, HOVER_DELAY } from '../wm/carry.js';
+import { useDropWorkspace, useCarryAtBar, HOVER_DELAY } from '../wm/carry.js';
 
 /** Minimum gap between wheel steps, so one trackpad swipe is not five. */
 const WHEEL_STEP_MS = 150;
+
+/** A phone's bar has no room for every cell beside a window list. */
+export const FOLD_QUERY = '(max-width: 519px)';
+
+function useMediaQuery(query) {
+  const subscribe = useCallback((listener) => {
+    const mq = window.matchMedia?.(query);
+    mq?.addEventListener?.('change', listener);
+    return () => mq?.removeEventListener?.('change', listener);
+  }, [query]);
+  return useSyncExternalStore(subscribe, () => !!window.matchMedia?.(query).matches);
+}
 
 /** "Workspace 2: Notes, Terminal ×2" */
 function describe({ index, titles }) {
@@ -23,6 +35,9 @@ function describe({ index, titles }) {
  * dot when it holds windows, dashed and dim when empty. Clicking or scrolling
  * switches; the same thing the $mod+N binding does. A dragged window can be
  * dropped on a cell, or rested there until that workspace comes up.
+ *
+ * On a phone only the current cell shows. A press unfolds the rest, and so does
+ * bringing a dragged window up to the bar.
  */
 export function WorkspaceSwitcher() {
   const workspaces = useKernel(select.workspaceOccupancy);
@@ -33,11 +48,31 @@ export function WorkspaceSwitcher() {
   const dropWorkspace = useDropWorkspace();
   const lastWheel = useRef(0);
 
+  const narrow = useMediaQuery(FOLD_QUERY);
+  const dragging = useCarryAtBar();
+  const [unfolded, setUnfolded] = useState(false);
+  const folded = narrow && !unfolded && !dragging;
+  const current = workspaces.find((ws) => ws.current).index;
+  const groupRef = useRef(null);
+
+  // Folds again on a press elsewhere, on Escape, or once the workspace changes.
+  useEffect(() => { setUnfolded(false); }, [current, narrow]);
+  useEffect(() => {
+    if (!unfolded) return undefined;
+    const away = (e) => { if (!groupRef.current?.contains(e.target)) setUnfolded(false); };
+    const escape = (e) => { if (e.key === 'Escape') setUnfolded(false); };
+    window.addEventListener('pointerdown', away, true);
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('pointerdown', away, true);
+      window.removeEventListener('keydown', escape);
+    };
+  }, [unfolded]);
+
   const onWheel = (e) => {
     const delta = e.deltaY || e.deltaX;
     if (!delta || e.timeStamp - lastWheel.current < WHEEL_STEP_MS) return;
     lastWheel.current = e.timeStamp;
-    const current = workspaces.find((ws) => ws.current).index;
     const next = current + Math.sign(delta);
     // Stops at the ends rather than wrapping.
     if (next >= 1 && next <= workspaces.length) dispatch(actions.switchWorkspace(next));
@@ -45,28 +80,37 @@ export function WorkspaceSwitcher() {
 
   return (
     <div
-      className="flex items-center gap-1 mr-3 pr-3 border-r"
+      ref={groupRef}
+      className="flex shrink-0 items-center gap-1 mr-3 pr-3 max-sm:gap-0.5 max-sm:mr-0.5 max-sm:pr-1 border-r"
       style={{ borderColor: 'var(--theme-border)' }}
       role="group"
       aria-label="Workspaces"
       onWheel={onWheel}
     >
-      {workspaces.map((ws) => (
+      {(folded ? workspaces.filter((ws) => ws.current) : workspaces).map((ws) => (
         <button
           key={ws.index}
           type="button"
           aria-current={ws.current ? 'true' : undefined}
           aria-label={`Workspace ${ws.index}${ws.windowCount ? `, ${ws.windowCount} window${ws.windowCount === 1 ? '' : 's'}` : ', empty'}`}
-          title={`${describe(ws)} (${modLabel}+${ws.index})`}
+          title={folded ? 'Show all workspaces' : `${describe(ws)} (${modLabel}+${ws.index})`}
+          aria-expanded={narrow && ws.current ? !folded : undefined}
           data-workspace={ws.index}
           data-current={ws.current ? 'true' : 'false'}
           data-occupied={ws.occupied ? 'true' : 'false'}
           data-drop-hover={dropWorkspace === ws.index ? 'true' : undefined}
-          onClick={() => dispatch(actions.switchWorkspace(ws.index))}
+          onClick={() => {
+            if (folded) {
+              setUnfolded(true);
+              return;
+            }
+            setUnfolded(false);
+            dispatch(actions.switchWorkspace(ws.index));
+          }}
           // Clicking the current workspace toggles back to it: it dismisses the
           // start screen over windows, or brings it up on an empty workspace.
-          className={`relative isolate w-6 h-6 grid place-items-center text-[10px] font-medium transition-colors hover:brightness-125 ${
-            ws.current && launcherOpen !== ws.occupied ? 'cursor-default' : 'cursor-pointer'
+          className={`relative isolate w-6 h-6 max-[360px]:w-5 grid place-items-center text-[10px] font-medium transition-colors hover:brightness-125 ${
+            !folded && ws.current && launcherOpen !== ws.occupied ? 'cursor-default' : 'cursor-pointer'
           }`}
           style={{
             // Theme tokens rather than fixed white, so the indicator stays
@@ -95,6 +139,15 @@ export function WorkspaceSwitcher() {
             />
           )}
           {ws.index}
+          {/* A corner mark: there are more cells folded away. */}
+          {folded && (
+            <span
+              aria-hidden="true"
+              data-fold-mark
+              className="absolute right-0 bottom-0 border-[3px] border-transparent"
+              style={{ borderRightColor: 'currentColor', borderBottomColor: 'currentColor' }}
+            />
+          )}
           {!ws.current && ws.occupied && (
             <motion.span
               layoutId={`ws-dot-${ws.index}`}

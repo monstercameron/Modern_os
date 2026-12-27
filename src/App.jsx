@@ -19,31 +19,47 @@ import { ResizeModeBar } from "./features/shortcuts/ResizeModeBar.jsx";
 import { HiddenWindows } from "./features/wm/HiddenWindows.jsx";
 import { TileGutters } from "./features/wm/TileGutters.jsx";
 import { TileDragOverlay } from "./features/wm/TileDragOverlay.jsx";
+import { PlaceOverlay } from "./features/wm/PlaceOverlay.jsx";
 import { StackMotion } from "./features/wm/StackMotion.jsx";
 import { SplitPreferenceHint } from "./features/wm/SplitPreferenceHint.jsx";
 import { usePointerLayers } from "./features/wm/pointerLayers.js";
 import { useCarriedId } from "./features/wm/carry.js";
+import { WidgetWindow } from "./features/wm/tileWidget.js";
 import { useKernel, dispatch, actions, select } from "./kernel/index.js";
 import { Announcer } from "./features/a11y/Announcer.jsx";
 import { runQuickAction } from "./features/apps/intents.js";
 import { goToApp } from "./features/notifications/notifications.js";
 import { SystemEffects } from "./features/system/SystemEffects.jsx";
+import { LayoutsHost } from "./features/layouts/LayoutsHost.jsx";
 import { migrateLegacyKeys } from "./services/persistence.js";
+import { startSession, forgetWindowContents } from "./features/session/session.js";
+import { seedSample } from "./features/snapshots/sample.js";
+import { SnapshotTile } from "./features/snapshots/SnapshotTile.jsx";
+import { SnapshotsHost } from "./features/snapshots/SnapshotsHost.jsx";
+import { LayerZoom } from "./features/snapshots/LayerZoom.jsx";
+import { SNAPSHOT_APP } from "./config/snapshotApp.js";
 import eventBus from "./utils/eventBus.js";
 
-const APP_BY_ID = new Map(APPS.map((a) => [a.id, a]));
+// What a window can be: the start screen's apps, and a snapshot placed as a tile.
+const APP_BY_ID = new Map(
+  [...APPS, { ...SNAPSHOT_APP, content: SnapshotTile }].map((a) => [a.id, a]),
+);
 
 const WindowWrapper = memo(function WindowWrapper({ win, active, setActive, act, AppComponent, app, stack }) {
   const handleAction = useCallback((type, payload) => act(win.id, type, payload), [act, win.id]);
 
   return (
     <Win win={win} active={active} setActive={setActive} on={handleAction} app={app} stack={stack}>
-      <AppErrorBoundary appId={win.appId} appName={win.t}>
+      {/* A crash may be down to restored contents, so the retry starts without them. */}
+      <AppErrorBoundary appId={win.appId} appName={win.t} onError={() => forgetWindowContents(win.id)}>
         {/* data-app-surface is what the theme bridge in index.css hangs off,
             so an app inherits the theme even when it hardcodes Tailwind
             neutrals internally. */}
         <div className="w-full h-full" data-app-surface data-app-id={win.appId}>
-          <AppComponent init={win.init} />
+          {/* So the app's widget is filed under this window. */}
+          <WidgetWindow.Provider value={win.id}>
+            <AppComponent init={win.init} />
+          </WidgetWindow.Provider>
         </div>
       </AppErrorBoundary>
     </Win>
@@ -54,6 +70,7 @@ const WindowWrapper = memo(function WindowWrapper({ win, active, setActive, act,
   prev.win.sn === next.win.sn &&
   prev.win.z === next.win.z &&
   prev.win.ws === next.win.ws &&
+  prev.win.t === next.win.t &&
   prev.active === next.active &&
   prev.stack === next.stack &&
   prev.AppComponent === next.AppComponent
@@ -62,6 +79,10 @@ const WindowWrapper = memo(function WindowWrapper({ win, active, setActive, act,
 // Boot-time work that must happen once, before the first render commits.
 migrateLegacyKeys();
 hydrateTileSizes();
+// The windows that were open before a reload, and saving from here on.
+startSession(APPS);
+// The "Workload B" sample, once. Tests start from a bare start screen.
+if (import.meta.env.MODE !== "test") seedSample();
 
 export default function App() {
   const { actId, badges, drag, animatingBadge, setActive, openA, act } = useWindowManager();
@@ -167,6 +188,15 @@ export default function App() {
 
       <HiddenWindows />
       <SplitPreferenceHint />
+
+      {/* Naming a saved layout, and undoing a change to one. */}
+      <LayoutsHost />
+      <SnapshotsHost />
+      {/* The zoom into a snapshot and back. */}
+      <LayerZoom />
+
+      {/* A start screen tile being held and placed. */}
+      <PlaceOverlay />
 
       {/* Summoned from the taskbar; floats over everything above. */}
       <AgentOverlay />

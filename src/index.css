@@ -783,6 +783,127 @@ select:focus-visible {
     font-style: italic;
   }
 
+  /*
+   * The window list (components/WindowStrip.jsx): names, then icons, then icons
+   * that scroll. data-fit and data-overflow say which; it never wraps.
+   */
+  .taskbar-strip {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    height: 100%;
+    /* With no room at all, cut off rather than lie over the controls. */
+    overflow: hidden;
+    container: taskbar-strip / inline-size;
+  }
+  .taskbar-strip-view {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    height: 100%;
+    /* The active button's halo is 2px, and a scroller clips what leaves it. */
+    padding: 0 2px;
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+    scrollbar-width: none;
+  }
+  .taskbar-window {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    white-space: nowrap;
+  }
+  .taskbar-window-name {
+    max-width: 12rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .taskbar-strip[data-fit='labels'] .taskbar-window-icon {
+    display: none;
+  }
+  .taskbar-strip[data-fit='icons'] .taskbar-window {
+    width: 30px;
+    padding: 0;
+  }
+  /* Out of sight, and still the button's name. */
+  .taskbar-strip[data-fit='icons'] .taskbar-window-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .taskbar-strip[data-fit='icons'] [data-behind-mark] {
+    position: absolute;
+    right: 1px;
+    bottom: 1px;
+    width: 9px;
+    height: 9px;
+  }
+  /*
+   * A button cut off at the edge fades out, so that half an icon does not read
+   * as a control of its own. Not at an end there is nothing past.
+   */
+  .taskbar-strip[data-overflow='true'] .taskbar-strip-view {
+    /* Less of it on a phone, where the list is only a few buttons wide. */
+    --fade-back: min(16px, 14%);
+    --fade-on: min(16px, 14%);
+    mask-image: linear-gradient(
+      to right, transparent, #000 var(--fade-back), #000 calc(100% - var(--fade-on)), transparent
+    );
+  }
+  .taskbar-strip[data-overflow='true'] [data-strip-scroll='back'][aria-disabled='true'] + .taskbar-strip-view {
+    --fade-back: 0px;
+  }
+  .taskbar-strip[data-overflow='true'] .taskbar-strip-view:has(+ [data-strip-scroll='on'][aria-disabled='true']) {
+    --fade-on: 0px;
+  }
+  /* Bare, unlike a window's button. */
+  .taskbar-scroll {
+    display: none;
+    flex: none;
+    place-items: center;
+    width: 20px;
+    height: 30px;
+    border-radius: var(--theme-radius-sm);
+    color: var(--theme-text);
+  }
+  .taskbar-strip[data-overflow='true'] .taskbar-scroll {
+    display: grid;
+  }
+  .taskbar-scroll:hover {
+    background-color: var(--theme-control-hover);
+  }
+  .taskbar-scroll:active {
+    background-color: var(--theme-control-active);
+  }
+  /* At that end of the list. */
+  .taskbar-scroll[aria-disabled='true'] {
+    background-color: transparent;
+    opacity: 0.3;
+    cursor: default;
+  }
+  @media (width < 40rem) {
+    .taskbar-scroll {
+      width: 18px;
+    }
+  }
+  /* Too little room for arrows and a button between them: the faded edge says
+     there is more, and a swipe or the wheel gets to it. */
+  @container taskbar-strip (width < 96px) {
+    .taskbar-strip[data-overflow='true'] .taskbar-scroll {
+      display: none;
+    }
+  }
+
   /* The snap layouts and the wait before them (components/SnapComponents.jsx). */
   .snap-popup {
     position: absolute;

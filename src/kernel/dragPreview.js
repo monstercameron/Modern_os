@@ -11,6 +11,7 @@ import { dockWindow, moveWindowToWorkspace, stackWindows, toggleFloating } from 
 import { participatesInLayout } from './windowState.js';
 import { buried, heir } from './layout/bsp.js';
 import { paneAt, zoneAt } from './layout/drop.js';
+import { isSnapshot, refusal } from './rooms.js';
 
 /** Rectangles of a workspace's tiled windows, and which of them are on show. */
 function panes(state, ws, without) {
@@ -70,8 +71,9 @@ export function liftedPanes(state, id) {
  * The tile and the part of it under the pointer.
  *
  * @param {{shown: Map}} drawn - the tiles as they are on screen
- * @returns {{targetId: string, zone: 'left'|'right'|'top'|'bottom'|'center'}|null}
- *          null means nowhere: releasing restores the original layout
+ * @returns {{targetId: string, zone: 'left'|'right'|'top'|'bottom'|'center'|'into',
+ *          room?: string}|null} null means nowhere: releasing restores the
+ *          original layout
  */
 export function dropAt(state, id, drawn, point) {
   const ws = state.windows.find((w) => w.id === id).ws;
@@ -80,12 +82,24 @@ export function dropAt(state, id, drawn, point) {
     w.ws === ws && !w.m && w.floating && paneAt(new Map([[w.id, w.b]]), point));
   if (covered) return null;
   const targetId = paneAt(drawn.shown, point, state.env.gap);
-  return targetId ? { targetId, zone: zoneAt(drawn.shown.get(targetId), point) } : null;
+  if (!targetId) return null;
+  const zone = zoneAt(drawn.shown.get(targetId), point);
+  // The middle of a snapshot tile takes the window inside it, where it may go.
+  const tile = zone === 'center' && state.windows.find((w) => w.id === targetId);
+  if (tile && isSnapshot(tile)) {
+    const win = state.windows.find((w) => w.id === id);
+    if (!refusal(state.windows, win, tile.room)) return { targetId, zone: 'into', room: tile.room };
+  }
+  return { targetId, zone };
 }
+
+/** Is this drop onto the middle of a tile, rather than a side of it? */
+const onMiddle = (zone) => zone === 'center' || zone === 'into';
 
 /** The action a drop stands for. */
 export function dropAction(id, drop) {
   if (!drop) return null;
+  if (drop.zone === 'into') return moveWindowToWorkspace(id, drop.room, { follow: false });
   return drop.zone === 'center'
     ? stackWindows(id, drop.targetId)
     : dockWindow(id, drop.targetId, drop.zone);
@@ -103,7 +117,7 @@ export function previewDrag(state, id, lifted, drop) {
   const idle = { rects: lifted.rects, shown: lifted.shown, slot: null, onto: null };
   if (!drop) return idle;
   // Stacking leaves every other pane as it is, lifted.
-  if (drop.zone === 'center') return { ...idle, onto: lifted.shown.get(drop.targetId) ?? null };
+  if (onMiddle(drop.zone)) return { ...idle, onto: lifted.shown.get(drop.targetId) ?? null };
 
   const ws = state.windows.find((w) => w.id === id).ws;
   const next = reducer(state, dropAction(id, drop));
@@ -126,7 +140,7 @@ function holds({ drop, at, from, slot }, point) {
   if (inside(slot, point)) return true;
   // A stack moves the tiles back from under the pointer, so it also keeps the
   // zone it was picked from. That zone never leaves the tile being stacked on.
-  return drop.zone === 'center' && inside(from, point) && zoneAt(from, point) === 'center';
+  return onMiddle(drop.zone) && inside(from, point) && zoneAt(from, point) === 'center';
 }
 
 /**

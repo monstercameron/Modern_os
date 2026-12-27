@@ -147,6 +147,41 @@ const subscribe = (fn) => {
   return () => listeners.delete(fn);
 };
 
+export const onPlayback = subscribe;
+
+export const isPlaying = () => CHANNELS.some((c) => getPlayback()[c].playing);
+
+/** What the session keeps: each channel's item and transport, and how far in. */
+export function packPlayback() {
+  const s = getPlayback();
+  return {
+    last: s.last,
+    ...Object.fromEntries(CHANNELS.map((c) => [c, { ...s[c], at: positionOf(s, c, s[c].id) }])),
+  };
+}
+
+export function unpackPlayback(saved) {
+  let next = getPlayback();
+  for (const channel of CHANNELS) {
+    const was = saved?.[channel];
+    const item = was && LIBRARY[channel].find((x) => x.id === was.id);
+    if (!item) continue;
+    next = withChannel(next, channel, {
+      id: item.id,
+      playing: was.playing === true,
+      muted: was.muted === true,
+      shuffle: was.shuffle === true,
+      repeat: was.repeat === true,
+      rate: was.rate > 0 && was.rate <= 4 ? was.rate : 1,
+    });
+    if (Number.isFinite(was.at)) {
+      next = withPosition(next, channel, item.id, Math.max(0, Math.min(item.duration, was.at)));
+    }
+  }
+  if (CHANNELS.includes(saved?.last)) next = { ...next, last: saved.last };
+  commit(next);
+}
+
 export const usePlayback = () => useSyncExternalStore(subscribe, getPlayback);
 
 export const clockTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useWindowField, indexUnder, isText } from '../session/appState.js';
 import {
   ArrowLeft, ArrowRight, RotateCw, Star, Plus, X, Lock, Info,
 } from 'lucide-react';
@@ -6,9 +7,11 @@ import {
   AppFrame, Button, Card, Row, Input, Muted, Tag, SectionTitle, Field, Kbd, Empty,
 } from './AppFrame.jsx';
 import { store } from '../../kernel/index.js';
+import { isRoom, homeOf, placeLabel } from '../../kernel/rooms.js';
 import { useWindowKeys } from '../../hooks/useWindowKeys.js';
 import { useExampleState } from './exampleData.js';
 import { useIntent } from './intents.js';
+import { useTileWidget } from '../wm/tileWidget.js';
 import keymap, { MOD_CHOICES } from '../../services/keymap.js';
 
 /* -------------------------------------------------------------- Terminal */
@@ -34,13 +37,13 @@ const NPM = {
 };
 
 export function TerminalApp() {
-  const [cwd, setCwd] = useState('~');
-  const [history, setHistory] = useState([
+  const [cwd, setCwd] = useWindowField('cwd', '~', (v) => Object.hasOwn(FS, v));
+  const [history, setHistory] = useWindowField('screen', [
     { kind: 'out', text: 'Modern OS shell. Type `help` for what this understands.' },
-  ]);
-  const [input, setInput] = useState('');
-  const [past, setPast] = useState([]);
-  const [pastIndex, setPastIndex] = useState(-1);
+  ], (v) => Array.isArray(v) && v.every((l) => isText(l?.kind) && isText(l.text)), { trim: (lines) => lines.slice(-200) });
+  const [input, setInput] = useWindowField('input', '');
+  const [past, setPast] = useWindowField('past', [], (v) => Array.isArray(v) && v.every(isText), { trim: (p) => p.slice(0, 100) });
+  const [pastIndex, setPastIndex] = useWindowField('pastIndex', -1, (v) => v === -1 || indexUnder(past.length)(v));
   const endRef = useRef(null);
 
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [history.length]);
@@ -89,14 +92,14 @@ export function TerminalApp() {
       }
       case 'windows':
         say(state.windows.length
-          ? state.windows.map((w) => `${w.id.padEnd(10)} ${w.appId.padEnd(12)} ws${w.ws} ${w.floating ? 'floating' : 'tiled'}${w.m ? ' minimized' : ''}`).join('\n')
+          ? state.windows.map((w) => `${w.id.padEnd(10)} ${w.appId.padEnd(12)} ${isRoom(w.ws) ? placeLabel(state.windows, w.ws) : `ws${w.ws}`} ${w.floating ? 'floating' : 'tiled'}${w.m ? ' minimized' : ''}`).join('\n')
           : 'No windows open.');
         break;
       case 'ws':
         say(Array.from({ length: state.workspaces.count }, (_, i) => {
           const n = i + 1;
           const on = state.windows.filter((w) => w.ws === n);
-          return `${n === state.workspaces.current ? '*' : ' '} ${n}  ${on.length ? on.map((w) => w.appId).join(', ') : '(empty)'}`;
+          return `${n === homeOf(state.windows, state.workspaces.current) ? '*' : ' '} ${n}  ${on.length ? on.map((w) => w.appId).join(', ') : '(empty)'}`;
         }).join('\n'));
         break;
       case 'theme': {
@@ -165,6 +168,14 @@ export function TerminalApp() {
     // The rest were aimed at the window, so the prompt has not heard them.
     if (key === 'Backspace') { e.preventDefault(); setInput((v) => v.slice(0, -1)); }
     else onKeyDown(e);
+  });
+
+  useTileWidget({
+    cwd,
+    input,
+    lines: history.slice(-14)
+      .flatMap((h) => (h.kind === 'in' ? [`${h.cwd}$ ${h.text}`] : h.text.split('\n')))
+      .slice(-14),
   });
 
   return (
@@ -297,10 +308,10 @@ const PAGES = {
 };
 
 export function BrowserApp() {
-  const [url, setUrl] = useState('modernos:start');
-  const [address, setAddress] = useState('modernos:start');
-  const [stack, setStack] = useState(['modernos:start']);
-  const [pointer, setPointer] = useState(0);
+  const [url, setUrl] = useWindowField('url', 'modernos:start');
+  const [address, setAddress] = useWindowField('address', 'modernos:start');
+  const [stack, setStack] = useWindowField('stack', ['modernos:start'], (v) => Array.isArray(v) && v.length > 0 && v.every(isText));
+  const [pointer, setPointer] = useWindowField('pointer', 0, (v) => indexUnder(stack.length)(v));
   const [bookmarks, setBookmarks] = useExampleState('browser.bookmarks', ['modernos:docs']);
   const [loading, setLoading] = useState(false);
 
@@ -321,6 +332,14 @@ export function BrowserApp() {
 
   const page = PAGES[url];
   useIntent('browser', ({ url: wanted }) => { if (wanted) go(wanted); });
+
+  useTileWidget({
+    title: page?.title ?? 'Offline',
+    url,
+    offline: !page,
+    loading,
+    bookmarked: bookmarks.includes(url),
+  });
 
   return (
     <AppFrame
@@ -392,6 +411,12 @@ export function AboutApp({ init = {} }) {
   const { appTitle } = init;
   const state = store.getState();
 
+  useTileWidget({
+    app: appTitle ?? null,
+    windows: state.windows.length,
+    workspaces: state.workspaces.count,
+  });
+
   return (
     <AppFrame
       appId="about"
@@ -402,7 +427,7 @@ export function AboutApp({ init = {} }) {
         suggestions: ['what is this?', 'system state'],
         handler: async (t) => {
           if (/state|status|running/i.test(t)) {
-            return `${state.windows.length} windows across ${state.workspaces.count} workspaces, workspace ${state.workspaces.current} on screen.`;
+            return `${state.windows.length} windows across ${state.workspaces.count} workspaces, ${placeLabel(state.windows, state.workspaces.current)} on screen.`;
           }
           if (/what|about/i.test(t)) {
             return 'Modern OS is a desktop environment that runs in a browser tab. The shell is the product — the apps are demos sitting on shared services.';
@@ -431,7 +456,7 @@ export function AboutApp({ init = {} }) {
 
         <Card className="divide-y" style={{ borderColor: 'var(--theme-border)' }}>
           <Field label="Windows">{state.windows.length}</Field>
-          <Field label="Workspaces">{state.workspaces.count}, on {state.workspaces.current}</Field>
+          <Field label="Workspaces">{state.workspaces.count}, on {homeOf(state.windows, state.workspaces.current)}</Field>
           <Field label="Modifier">{MOD_CHOICES[keymap.getMod()]?.label || keymap.getMod()}</Field>
           <Field label="Built with">React 19 · Vite · Tailwind · Framer Motion</Field>
         </Card>

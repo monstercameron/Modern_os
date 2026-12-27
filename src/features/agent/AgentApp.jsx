@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useWindowField, isText } from '../session/appState.js';
+import { uid } from '../../utils/constants.js';
 import { Sparkles, CornerDownLeft, Trash2 } from 'lucide-react';
 import { AppFrame, Button, Card, Muted, SectionTitle, Kbd } from '../apps/AppFrame.jsx';
 import { useKernel, select } from '../../kernel/index.js';
+import { homeOf } from '../../kernel/rooms.js';
 import keymap, { MOD_CHOICES } from '../../services/keymap.js';
 import { runDesktopAgent, DESKTOP_AGENT_SUGGESTIONS } from './desktopAgent.js';
+import { useTileWidget } from '../wm/tileWidget.js';
 
 /**
  * The desktop agent, as an app.
@@ -17,21 +21,28 @@ import { runDesktopAgent, DESKTOP_AGENT_SUGGESTIONS } from './desktopAgent.js';
  * transcript give the same answers.
  */
 
-let idCounter = 0;
-const nextId = () => `a-${++idCounter}`;
+// Unique across reloads too: a restored transcript keeps its ids.
+const nextId = () => `a-${uid()}`;
+
+const isTranscript = (v) => Array.isArray(v) && v.every((m) => isText(m?.id) && isText(m.text));
 
 export function AgentApp() {
-  const [messages, setMessages] = useState([]);
-  const [input, setInput] = useState('');
+  const [messages, setMessages] = useWindowField('messages', [], isTranscript, { trim: (m) => m.slice(-100) });
+  const [input, setInput] = useWindowField('input', '');
   const [busy, setBusy] = useState(false);
   const scrollRef = useRef(null);
   const inputRef = useRef(null);
 
   const windows = useKernel(select.allWindows);
-  const workspace = useKernel(select.currentWorkspace);
+  // The numbered workspace you are on, from inside a snapshot too.
+  const workspace = useKernel((s) => homeOf(s.windows, s.workspaces.current));
   const modName = MOD_CHOICES[keymap.getMod()]?.label || keymap.getMod();
 
-  useEffect(() => { inputRef.current?.focus(); }, []);
+  // Not from another window: the desktop coming back mounts them all.
+  useEffect(() => {
+    const field = inputRef.current;
+    if (!field?.closest('[data-window][data-focused="false"]')) field?.focus();
+  }, []);
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -62,7 +73,16 @@ export function AgentApp() {
     } finally {
       setBusy(false);
     }
-  }, [input, busy]);
+  }, [input, busy, setInput, setMessages]);
+
+  const said = messages.at(-1);
+  useTileWidget({
+    from: said?.from ?? null,
+    text: said?.text.slice(0, 300) ?? null,
+    busy,
+    windows: windows.length,
+    workspace,
+  });
 
   return (
     <AppFrame
@@ -134,6 +154,7 @@ export function AgentApp() {
           <span className="font-mono text-[12px]" style={{ color: 'var(--theme-accent)' }}>&gt;</span>
           <input
             ref={inputRef}
+            data-autofocus
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Ask the desktop something"

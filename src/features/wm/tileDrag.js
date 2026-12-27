@@ -5,13 +5,17 @@
  * kernel: the window is not moved until the release. Meanwhile each window asks
  * this store where to draw itself. Resting on a workspace button brings that
  * workspace up with the window still in hand (see carry.js).
+ *
+ * In focus view the same gesture drags a tile into, about or out of the middle;
+ * what it can be dropped on is kernel/focusDrag.js.
  */
 
 import { useCallback, useSyncExternalStore } from 'react';
-import { store, dispatch, actions } from '../../kernel/index.js';
+import { store, dispatch, actions, select } from '../../kernel/index.js';
 import {
   canDrag, liftedPanes, aim, dropAction, previewDrag, carriedOver, arrival,
 } from '../../kernel/dragPreview.js';
+import { focusDrag, focusAim, focusShow, focusCommit } from '../../kernel/focusDrag.js';
 import { lockCursor } from '../../utils/cursorLock.js';
 import {
   pickUp, carryOver, carriedId, isSwitching, overTaskbar, releaseAt, putBack, letGo,
@@ -54,12 +58,27 @@ function swallowClick() {
   setTimeout(() => window.removeEventListener('click', swallow, true), 0);
 }
 
+/** Draw a drag run from elsewhere: features/wm/placeDrag.js. */
+export function showDragView(next) {
+  clearTimeout(settleTimer);
+  publish(next);
+}
+
+/** After a drag, the windows take their own places again, still quickly. */
+export function settleDragView(id) {
+  publish({ phase: 'settle', id, rects: NONE, slot: null, onto: null, reveal: null });
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => publish(null), SETTLE_MS);
+}
+
 /**
  * Watch a press that may become a drag. Call from the handle's pointerdown; a
  * press that does not travel is left alone, so the handle still clicks.
  */
 export function startTileDrag(id, event) {
-  if ((event.button ?? 0) !== 0 || !canDrag(store.getState(), id)) return;
+  const inFocus = select.focusViewOn(store.getState());
+  const draggable = inFocus ? focusDrag : canDrag;
+  if ((event.button ?? 0) !== 0 || !draggable(store.getState(), id)) return;
   abandon?.();
 
   const { pointerId } = event;
@@ -74,6 +93,10 @@ export function startTileDrag(id, event) {
   let world = null; // that state, or as if the window had been sent where it was carried
   let lifted = null;
   let sight = null; // what the drag has chosen, and how that is drawn
+  // The focus view's counterparts of the four above.
+  let focus = null;
+  let target = null;
+  let drawn = { key: null, picture: null };
   let releaseCursor = null;
   let unsubscribe = null;
 
@@ -81,9 +104,7 @@ export function startTileDrag(id, event) {
   const finish = () => {
     unsubscribe?.();
     releaseCursor?.();
-    publish({ phase: 'settle', id, rects: NONE, slot: null, onto: null, reveal: null });
-    clearTimeout(settleTimer);
-    settleTimer = setTimeout(() => publish(null), SETTLE_MS);
+    settleDragView(id);
   };
 
   const cancel = () => {
@@ -93,9 +114,29 @@ export function startTileDrag(id, event) {
     putBack();
   };
 
+  const updateFocus = (state) => {
+    if (state !== seen) {
+      seen = state;
+      focus = focusDrag(state, id);
+      drawn = { key: null, picture: null };
+    }
+    // Closed, hidden or sent away, or the view left, from the keyboard mid-drag.
+    if (!focus) { cancel(); return; }
+    target = armed && !overTaskbar(point) ? focusAim(focus, point) : null;
+    // Worked out afresh only for a new place, so the windows are not redrawn.
+    const key = JSON.stringify(target);
+    if (key !== drawn.key) drawn = { key, picture: focusShow(focus, target) };
+    publish({
+      phase: 'drag', id, x: point.x, y: point.y, reveal: null, rects: NONE, slot: null, onto: null,
+      ...drawn.picture,
+    });
+  };
+
   const update = () => {
     if (phase !== 'drag' || isSwitching()) return;
     const state = store.getState();
+    armed ||= Math.hypot(point.x - from.x, point.y - from.y) >= ARM_DISTANCE;
+    if (inFocus) { updateFocus(state); return; }
     if (state !== seen) {
       seen = state;
       const win = state.windows.find((w) => w.id === id);
@@ -107,7 +148,6 @@ export function startTileDrag(id, event) {
     if (state.launcherOpen || !canDrag(world, id)) { cancel(); return; }
     lifted ??= liftedPanes(world, id);
 
-    armed ||= Math.hypot(point.x - from.x, point.y - from.y) >= ARM_DISTANCE;
     // No drop zones over the taskbar, where the pointer is after a button.
     const bar = overTaskbar(point);
     sight = armed && !bar ? aim(world, id, lifted, sight, point) : null;
@@ -116,11 +156,18 @@ export function startTileDrag(id, event) {
     const { rects, slot, onto } = bare
       ? arrival(world, id)
       : sight ?? previewDrag(world, id, lifted, null);
-    publish({ phase: 'drag', id, x: point.x, y: point.y, reveal: lifted.heir, rects, slot, onto });
+    // Over the middle of a snapshot tile the window goes in, and says so.
+    const into = sight?.drop?.zone === 'into'
+      && state.windows.find((w) => w.id === sight.drop.targetId);
+    publish({
+      phase: 'drag', id, x: point.x, y: point.y, reveal: lifted.heir, rects, slot, onto,
+      ...(into && { label: `Move into ${into.t}` }),
+    });
   };
 
   /** What a release here does; nothing at all means the window goes back. */
   const landing = () => {
+    if (inFocus) return focusCommit(focus, target);
     const { to, onButton } = releaseAt(point);
     const win = store.getState().windows.find((w) => w.id === id);
     const move = win && win.ws !== to ? [actions.moveWindowToWorkspace(id, to)] : [];
@@ -141,12 +188,12 @@ export function startTileDrag(id, event) {
       phase = 'drag';
       clearTimeout(settleTimer);
       releaseCursor = lockCursor('grabbing');
-      pickUp(id, update);
+      if (!inFocus) pickUp(id, update);
       unsubscribe = store.subscribe(update);
     }
     e.preventDefault();
     update();
-    if (phase === 'drag') carryOver(point);
+    if (phase === 'drag' && !inFocus) carryOver(point);
   };
 
   const onUp = (e) => {
@@ -155,7 +202,9 @@ export function startTileDrag(id, event) {
       point = { x: e.clientX, y: e.clientY };
       update();
     }
-    if (phase !== 'press') swallowClick();
+    // A small tile that only wobbled was clicked, and the click swaps it in.
+    const wobbled = phase === 'drag' && !armed && focus?.inCentre === false;
+    if (phase !== 'press' && !wobbled) swallowClick();
     const commit = phase === 'drag' ? landing() : [];
     if (commit.length) {
       // Unsubscribes before dispatching, so the commit does not redraw the drag.
@@ -180,6 +229,8 @@ export function startTileDrag(id, event) {
   const onPointerCancel = (e) => { if (mine(e)) abandon(); };
 
   const onMenu = (e) => {
+    // A finger held still asked for the menu, not for a drag.
+    if (phase === 'press') { abandon(); return; }
     if (phase !== 'drag') return;
     e.preventDefault();
     e.stopPropagation();
@@ -208,6 +259,12 @@ export function startTileDrag(id, event) {
 /** The drag in progress, for the overlay. */
 export function useTileDragView() {
   return useSyncExternalStore(subscribe, () => view);
+}
+
+/** A window's place in the focus view during a drag, or null to use its own. */
+export function usePreviewPlace(id) {
+  const get = useCallback(() => view?.places?.get(id) ?? null, [id]);
+  return useSyncExternalStore(subscribe, get);
 }
 
 /** Where a window should be drawn during a drag, or null to use its own bounds. */

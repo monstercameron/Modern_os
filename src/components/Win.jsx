@@ -1,6 +1,6 @@
 import React, { useRef, useState, useCallback, useMemo, memo, useEffect } from "react";
 import { motion, useDragControls, useMotionValue, animate } from "framer-motion";
-import { AppWindow, X, Maximize2, Minimize2, ChevronDown, LayoutGrid, Move } from "lucide-react";
+import { AppWindow, X, Maximize2, Minimize2, ChevronDown, LayoutGrid, Move, PictureInPicture2 } from "lucide-react";
 import { TB, SN } from "../utils/constants.js";
 import { SnapPicker, SnapWait } from "./SnapComponents.jsx";
 import { useMotion } from "../hooks/useMotion.js";
@@ -9,7 +9,7 @@ import { AboutDialog } from "./AboutDialog.jsx";
 import { WindowControlButton, WindowControlGroup } from "./WindowControls.jsx";
 import { useWindowState } from "../hooks/useWindowState.js";
 import { useContextMenu } from "../hooks/useContextMenu.js";
-import { CONTEXT_TYPES, MENU_ACTIONS } from "../utils/contextMenuStateMachine.js";
+import { CONTEXT_TYPES, MENU_ACTIONS, isMenuVisible } from "../utils/contextMenuStateMachine.js";
 import eventBus, { TOPICS } from "../utils/eventBus.js";
 import { wrapTab } from "../utils/focus.js";
 import { focusWindowElement, rememberFocus, isTabbing } from "../utils/shellFocus.js";
@@ -20,8 +20,13 @@ import keymap, { SCOPES } from "../services/keymap.js";
 import { StackStrip } from "./StackStrip.jsx";
 import { WindowChrome } from "./windowChrome.js";
 import { useLiveResize } from "../features/wm/liveResize.js";
-import { useStackPlacement } from "../features/wm/stackMotion.js";
+import { useStackPlacement, placementTransition } from "../features/wm/stackMotion.js";
+import { useFocusPlace, tabFromCentre } from "../features/wm/focusView.js";
+import { FocusTile } from "../features/wm/FocusTile.jsx";
 import { useIsCarried, CARRY_Z } from "../features/wm/carry.js";
+import { askSave } from "../features/layouts/layoutCommands.js";
+import { layerMenu } from "../features/snapshots/snapshotCommands.js";
+import { layerArriving } from "../features/snapshots/zoom.js";
 import { DRAG_THRESHOLD, startTileDrag, usePreviewRect, useIsLifted, useIsRevealed, useTileDragging } from "../features/wm/tileDrag.js";
 
 const RESIZE_CURSORS = {
@@ -41,6 +46,7 @@ const ICONS = {
   max: glyph(Maximize2, 13),
   restore: glyph(Minimize2, 13),
   close: glyph(X, 15),
+  ring: glyph(PictureInPicture2, 13),
 };
 
 // Spring animation config for snappy feel (<100ms)
@@ -94,7 +100,13 @@ const ResizeHandle = memo(function ResizeHandle({ position, onResizeStart, disab
 export const Win = memo(function Win({ win, on, children, active, setActive, app, stack = null }) {
   // `stack` is the slot's BSP leaf when this window shares it with others.
   // While a tile is dragged, windows are drawn where a drop would leave them.
-  const box = usePreviewRect(win.id) ?? win.b;
+  const preview = usePreviewRect(win.id);
+  // The focus view keeps every window in sight: no control here hides one.
+  const inFocusView = useKernel(select.focusViewOn);
+  // Its place in the focus view. A maximized or floating window is drawn as ever.
+  const place = useFocusPlace(win.id);
+  const view = place && !win.floating && win.sn !== SN.FULL ? place : null;
+  const box = view?.box ?? preview ?? win.b;
   const lifted = useIsLifted(win.id);
   const revealed = useIsRevealed(win.id);
   // Held over a workspace it does not belong to yet.
@@ -102,6 +114,10 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
   const tileDragging = useTileDragging();
   const buried = !!stack && stack.id !== win.id && !revealed;
   const railed = !!stack && win.sn !== SN.FULL;
+  // Scaled down beside the middle one: one click target, the app out of reach.
+  const mini = !!view && view.index > 0 && !buried;
+  // Which way the view's menu items go: into the middle, or back out of it.
+  const focusSeat = mini ? 'ring' : view?.shared ? 'centre' : null;
   const liveResize = useLiveResize();
   const dragStarted = useRef(false);
   const controls = useDragControls();
@@ -118,6 +134,9 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
   // Ends the resize in progress; null when there is none.
   const endResize = useRef(null);
   const [hv, setHv] = useState(false);
+  // Pointing at a miniature is not pointing at a window: its controls must not
+  // be up when it arrives in the middle.
+  useEffect(() => { if (mini) setHv(false); }, [mini]);
   const [showSnap, setShowSnap] = useState(false);
   const [showSpin, setShowSpin] = useState(false);
   // While a popup hangs below the controls, their tooltips go above them.
@@ -132,7 +151,10 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
   const flipEnabled = loadingMotion.allows('windowTransitions') && !loadingMotion.plain;
   // Under the system's setting a window jumps to its place rather than travels.
   const still = loadingMotion.systemReduced || loadingMotion.disabled;
-  const [animatingFromTile, setAnimatingFromTile] = useState(!!win.tilePosition && flipEnabled);
+  // A window met again by going into or out of a snapshot does not open again.
+  const [animatingFromTile, setAnimatingFromTile] = useState(
+    () => !!win.tilePosition && flipEnabled && !layerArriving(),
+  );
 
   /*
    * Loading face.
@@ -144,10 +166,14 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
    * out as the window lands.
    */
   // The face is mirrored to read right on a turned window, so no turn, no face.
-  const [loading, setLoading] = useState(flipEnabled);
+  const [loading, setLoading] = useState(() => flipEnabled && !layerArriving());
   const AppIcon = app?.icon || win.icon;
   // Set only while a stack or unstack is moving this window.
   const stackPlacement = useStackPlacement(win.id, loadingMotion);
+  // Into, round and out of the focus view windows glide, without a bounce.
+  const viewed = useRef(false);
+  const viewMove = view || viewed.current ? placementTransition('move', loadingMotion) : null;
+  useEffect(() => { viewed.current = !!view; }, [view]);
 
   // Both the wait and the turn scale with the theme's animation speed.
   const flipMs = Math.round(560 * loadingMotion.speed) || 0;
@@ -172,6 +198,9 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
     isMaximized: win.sn === SN.FULL,
     isFullscreen: false,
     isFloating: !!win.floating,
+    focusSeat,
+    focusView: inFocusView,
+    canSaveLayout: true,
   });
 
   // Handle window context menu actions
@@ -207,10 +236,33 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       case MENU_ACTIONS.ABOUT:
         setShowAbout(true);
         break;
+      case MENU_ACTIONS.SAVE_LAYOUT:
+        askSave();
+        break;
+      case MENU_ACTIONS.MOVE_LAYER:
+        item.run?.();
+        break;
+      case MENU_ACTIONS.FOCUS_ADD:
+        dispatch(actions.placeInFocus(win.id));
+        break;
+      case MENU_ACTIONS.FOCUS_REMOVE:
+        dispatch(actions.sendToFocusRing(win.id));
+        break;
+      case MENU_ACTIONS.FOCUS_SIDE:
+        if (item.preset) dispatch(actions.arrangeSides(item.preset));
+        else {
+          dispatch(item.step
+            ? actions.stepOnSide(win.id, item.step)
+            : actions.putOnSide(win.id, item.side));
+        }
+        break;
       // Both are resize mode: arrows size the window, Alt+arrows move it.
       case MENU_ACTIONS.MOVE:
       case MENU_ACTIONS.RESIZE:
         setActive(win.id);
+        // The focus view sizes a lone middle tile and the ring by itself.
+        if (select.focusViewOn(store.getState()) && !win.floating
+          && !select.focusCentreShared(store.getState())) break;
         if (!store.getState().resizeMode) {
           dispatch(actions.setResizeMode(true));
           keymap.pushScope(SCOPES.RESIZE);
@@ -227,8 +279,10 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       isMinimized: win.m,
       isMaximized: win.sn === SN.FULL,
       isFloating: !!win.floating,
+      focusSeat,
+      focusView: inFocusView,
     });
-  }, [win.m, win.sn, win.floating, updateWindowMenuMetadata]);
+  }, [win.m, win.sn, win.floating, focusSeat, inFocusView, updateWindowMenuMetadata]);
   
   // Subscribe to window actions from taskbar preview via eventBus
   useEffect(() => {
@@ -279,7 +333,9 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
 
   const shadowCls = "";
 
-  const borderStyle = win.sn === SN.FULL
+  // A miniature's frame is drawn on its face (FocusThumb). A border of its own,
+  // scaled down, would not show but would still paint a pixel past the tile.
+  const borderStyle = win.sn === SN.FULL || mini
     ? { borderWidth: 0 }
     : {
         borderStyle: 'solid',
@@ -542,8 +598,13 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
     return null;
   }, [win.tilePosition, animatingFromTile]);
 
+  // A miniature is its full-size box, scaled and carried to its slot.
+  const shrink = view ? view.slot.w / view.box.w : 1;
+  const shiftX = view ? view.slot.x + view.slot.w / 2 - (view.box.x + view.box.w / 2) : 0;
+  const shiftY = view ? view.slot.y + view.slot.h / 2 - (view.box.y + view.box.h / 2) : 0;
+
   /*
-   * `scale` is deliberately constant.
+   * `scale` is 1 for everything but a focus view miniature.
    *
    * A focus-emphasis scale (1 -> 1.006) was tried here and broke the opening
    * animation: that tiny distance finishes in a frame or two, onAnimationComplete
@@ -553,15 +614,15 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
    * the theme already scales through --theme-border-width-focus.
    */
   const animateStyle = useMemo(() => ({
-    x: 0,
-    y: 0,
+    x: shiftX,
+    y: shiftY,
     left: box.x,
     top: box.y,
     width: box.w,
     height: box.h,
-    scale: 1,
+    scale: shrink,
     rotateY: 0,
-  }), [box.x, box.y, box.w, box.h, win.id, win.sn]);
+  }), [box.x, box.y, box.w, box.h, shiftX, shiftY, shrink, win.id, win.sn]);
 
   const divRef = useRef(null);
 
@@ -576,8 +637,9 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
    */
   const onWindowKeyDown = useCallback((e) => {
     if (!active || e.key !== 'Tab') return;
-    if (wrapTab(divRef.current, e)) e.preventDefault();
-  }, [active]);
+    if (view?.index === 0 && tabFromCentre(divRef.current, e)) e.preventDefault();
+    else if (wrapTab(divRef.current, e)) e.preventDefault();
+  }, [active, view]);
 
   /*
    * A newly focused window takes the keyboard with it: back to the control it
@@ -592,9 +654,10 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
 
   const onWindowFocus = useCallback((e) => {
     rememberFocus(divRef.current, e.target);
-    // Tabbing into a window makes it the one the window chords act on.
-    if (!active && isTabbing()) setActive(win.id);
-  }, [active, setActive, win.id]);
+    // Tabbing into a window makes it the one the window chords act on. Not a
+    // miniature: it is chosen by pressing it.
+    if (!active && !mini && isTabbing()) setActive(win.id);
+  }, [active, mini, setActive, win.id]);
 
   // CRITICAL: animateValue controls Framer Motion animation
   // When dragCur is true, animateValue is undefined which disables animation.
@@ -625,6 +688,8 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       data-floating={win.floating ? 'true' : 'false'}
       data-buried={buried ? 'true' : undefined}
       data-carried={carried ? 'true' : undefined}
+      data-focus-centre={view?.index === 0 ? 'true' : undefined}
+      data-miniature={mini ? 'true' : undefined}
       initial={initialPosition || animateStyle}
       animate={animateValue}
       // While a divider is dragged the tiles track it; a spring would trail.
@@ -636,7 +701,7 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
         stiffness: 350,
         damping: 28,
         mass: 0.9
-      } : springConfig))}
+      } : viewMove ?? springConfig))}
       onAnimationComplete={() => setAnimatingFromTile(false)}
       drag={draggable}
       dragMomentum={false}
@@ -644,13 +709,18 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       dragListener={false}
       dragControls={controls}
       onMouseEnter={() => {
-        setHv(true);
+        setHv(!mini);
         // Focus follows the mouse, the way a tiling desktop behaves. Skipped
         // while a drag or resize is in flight so passing under another window
         // does not steal focus mid-gesture. It never restacks the layers: that
         // is features/wm/pointerLayers.js.
-        if (focusFollowsMouse && !active && !resizing) setActive(win.id, { keepLayers: true });
+        // Passing over a miniature must not shuffle the focus view.
+        if (focusFollowsMouse && !active && !resizing && !mini) setActive(win.id, { keepLayers: true });
       }}
+      // A tap that swaps tiles takes the thumbnail from under the finger, and
+      // the mouse events that follow never count as entering this window. In
+      // focus view a touch therefore brings the controls up itself.
+      onPointerDown={(e) => { if (e.pointerType === 'touch' && view && !mini) setHv(true); }}
       onMouseLeave={() => {
         setHv(false);
         // A picker opened by resting on maximize closes itself only once the
@@ -750,21 +820,23 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
 
           {win.floating && (
             <>
-              <WindowControlButton
-                label="Minimize"
-                tooltipSide={tipSide}
-                size="sm"
-                className="cursor-pointer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActive(win.id);
-                  on("min");
-                }}
-                onPointerDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                {ICONS.min}
-              </WindowControlButton>
+              {!inFocusView && (
+                <WindowControlButton
+                  label="Minimize"
+                  tooltipSide={tipSide}
+                  size="sm"
+                  className="cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActive(win.id);
+                    on("min");
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  {ICONS.min}
+                </WindowControlButton>
+              )}
               <WindowControlButton
                 label={windowState.isMaximized ? "Restore / Snap" : "Maximize / Snap"}
                 // None while the wait or the picker is up: it would only repeat them.
@@ -823,17 +895,19 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
         Tiled window controls.
 
         No title bar, but not no controls either: a small strip fades in at the
-        top centre on hover with float, minimize and close. It costs no layout
+        top centre on hover with float, minimize (not in the focus view) and
+        close. It costs no layout
         space and stays out of the way, so the app still owns the whole
         rectangle while the actions remain discoverable by mouse — the keyboard
         equivalents are $mod+V, $mod+Down and $mod+X.
       */}
-      {!win.floating && (
+      {!win.floating && !mini && (
         <WindowControlGroup
           placement="top-center"
           className="z-20"
           shown={hv}
           data-tiled-controls
+          onContextMenu={view ? handleWindowContextMenu : undefined}
         >
           {[
             {
@@ -842,7 +916,13 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
               icon: ICONS.float,
               run: () => on('toggleFloat'),
             },
-            { key: 'min', label: 'Minimize', icon: ICONS.min, run: () => on('min') },
+            ...(view?.shared ? [{
+              key: 'ring',
+              label: 'Send to the ring',
+              icon: ICONS.ring,
+              run: () => dispatch(actions.sendToFocusRing(win.id)),
+            }] : []),
+            ...(inFocusView ? [] : [{ key: 'min', label: 'Minimize', icon: ICONS.min, run: () => on('min') }]),
             { key: 'close', label: 'Close', icon: ICONS.close, run: () => on('close') },
           ].map((b) => (
             <WindowControlButton
@@ -873,7 +953,10 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
       */}
       {/* Clipped, not hidden: an app focusing a field while its content slides in
           must not be able to scroll this box and leave it offset. */}
-      <div className={`w-full h-full overflow-clip relative ${win.floating && !merged ? 'pt-10' : ''}`}>
+      <div
+        className={`w-full h-full overflow-clip relative ${win.floating && !merged ? 'pt-10' : ''}`}
+        inert={mini}
+      >
         {/* Isolated, so nothing in an app can stack over the window's controls. */}
         <div className="w-full h-full overflow-auto isolate" data-window-body>
           <WindowChrome.Provider value={chrome}>{children}</WindowChrome.Provider>
@@ -920,11 +1003,17 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
         </>
       )}
 
-      {railed && !buried && <StackStrip stack={stack} />}
+      {railed && !buried && !mini && <StackStrip stack={stack} />}
 
       {/* Window Context Menu */}
       <ContextMenu
-        contextMenuState={windowContextMenu}
+        // Which snapshots are beside it is asked as the menu shows.
+        contextMenuState={isMenuVisible(windowContextMenu)
+          ? {
+            ...windowContextMenu,
+            metadata: { ...windowContextMenu.metadata, layerMenu: layerMenu(store.getState(), win.id) },
+          }
+          : windowContextMenu}
         onClose={closeWindowMenu}
         onSelectItem={(item) => {
           handleWindowMenuSelect(item);
@@ -938,6 +1027,20 @@ export const Win = memo(function Win({ win, on, children, active, setActive, app
           appTitle={app.title}
           appIcon={app.icon}
           onClose={() => setShowAbout(false)}
+        />
+      )}
+
+      {mini && (
+        <FocusTile
+          windowId={win.id}
+          app={app}
+          title={win.t}
+          icon={app?.icon || win.icon}
+          place={view}
+          stacked={stack?.stack.length}
+          delay={Math.round((viewMove?.duration ?? 0) * 1000)}
+          onContextMenu={handleWindowContextMenu}
+          onPointerDown={(e) => startTileDrag(win.id, e)}
         />
       )}
     </motion.div>

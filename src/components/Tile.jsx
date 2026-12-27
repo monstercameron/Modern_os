@@ -14,6 +14,9 @@ import { AttentionRing, TileProgress, StatusDot, LaunchHint, useClickBursts } fr
 import { dispatch, actions } from "../kernel/index.js";
 import { useTileWindows } from "../features/tiles/useTileWindows.jsx";
 import { TileTab } from "../features/tiles/tileTab.js";
+import { holdFocus, keepsOpen } from "../features/launcher/keepOpen.js";
+import { LaunchMark } from "../features/launcher/LaunchFeedback.jsx";
+import { pickPlace } from "../features/wm/placeDrag.js";
 
 const SPRING = { type: 'spring', stiffness: 400, damping: 30, mass: 0.8 };
 
@@ -50,10 +53,10 @@ export const Tile = memo(function Tile({
     : resolved;
   const { controls, faceZoom, tier } = liveliness;
   const [hovered, setHovered] = useState(false);
-  const [longPressed, setLongPressed] = useState(false);
-  const longPressTimeout = useRef(null);
   const [pressed, setPressed] = useState(false);
   const [overControl, setOverControl] = useState(false);
+  // Just opened from here with the start screen kept up: see handleOpen.
+  const [stayed, setStayed] = useState(false);
   const [bursts, spawnBurst] = useClickBursts();
   const tileRef = useRef(null);
   const motionSettings = useMotion();
@@ -119,9 +122,9 @@ export const Tile = memo(function Tile({
   // Capture phase: controls stop their clicks from reaching the tile. The
   // contains() check skips the context menu, which is portalled elsewhere.
   const handleClickCapture = useCallback((e) => {
-    if (isEditMode || longPressed || !tileRef.current.contains(e.target)) return;
+    if (isEditMode || !tileRef.current.contains(e.target)) return;
     spawnBurst(...pointIn(e), controlAt(e) ? 'control' : 'launch');
-  }, [isEditMode, longPressed, pointIn, spawnBurst]);
+  }, [isEditMode, pointIn, spawnBurst]);
 
   const handlePointerMove = useCallback((e) => {
     if (!tiltEnabled) return;
@@ -146,7 +149,7 @@ export const Tile = memo(function Tile({
   } = useContextMenu(CONTEXT_TYPES.TILE, { appId: app.id, appTitle: app.title });
   // The app's windows: the mark and bar on the tile, and their part of the menu.
   const appWindowControls = useTileWindows({
-    app, liveliness, hovered, menuOpen, hidden: isEditMode || dragging, onOpen,
+    app, liveliness, hovered, menuOpen, hidden: isEditMode || dragging || stayed, onOpen,
   });
 
   const handleTileAction = useCallback((item) => {
@@ -156,6 +159,9 @@ export const Tile = memo(function Tile({
         break;
       case MENU_ACTIONS.FLOAT:
         appWindowControls.float();
+        break;
+      case MENU_ACTIONS.PLACE_IN_LAYOUT:
+        pickPlace({ kind: 'app', app }, tileRef.current);
         break;
       case MENU_ACTIONS.WINDOW:
         appWindowControls.run(item.run);
@@ -178,29 +184,16 @@ export const Tile = memo(function Tile({
     }
   }, [app, onOpen, onUpdateSize, appWindowControls]);
 
+  // The pressed-in pose. Holding on lifts the tile (features/wm/placeDrag.js).
   const handlePointerDown = useCallback((e) => {
-    if (e.button !== 0) return;
-    clearTimeout(longPressTimeout.current);
-    // A second finger is a pinch, not a long press.
-    if (e.isPrimary === false) return;
-    setLongPressed(false);
+    // A second finger is a pinch, not a press.
+    if (e.button !== 0 || e.isPrimary === false) return;
     setPressed(true);
     // Touch never moved over the tile first, so aim the tilt here.
     handlePointerMove(e);
-    longPressTimeout.current = setTimeout(() => {
-      if (tileRef.current?.closest('[data-pinched], [data-dragging]')) return;
-      setLongPressed(true);
-      eventBus.publish(TOPICS.TILE_LONG_PRESS, { appId: app.id });
-    }, 800);
-  }, [app.id, handlePointerMove]);
+  }, [handlePointerMove]);
 
-  const handlePointerUp = useCallback(() => {
-    setPressed(false);
-    if (longPressTimeout.current) {
-      clearTimeout(longPressTimeout.current);
-      longPressTimeout.current = null;
-    }
-  }, []);
+  const handlePointerUp = useCallback(() => setPressed(false), []);
 
   const handleSizeChange = useCallback((cols, rows) => {
     onUpdateSize(app.id, `col-span-${cols} row-span-${rows}`);
@@ -226,12 +219,18 @@ export const Tile = memo(function Tile({
   const menuButtonVisible = hovered || focused;
 
   const handleOpen = useCallback((e) => {
-    if (longPressed) return;
+    if (keepsOpen(e)) {
+      // The window bar would now appear under the pointer, where the next
+      // click to open another would land. It waits until the pointer leaves.
+      if (e.detail > 0) setStayed(true);
+      onOpen(app, { keepOpen: true });
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     onOpen(app, {
       tilePosition: { x: rect.left, y: rect.top, w: rect.width, h: rect.height },
     });
-  }, [onOpen, app, longPressed]);
+  }, [onOpen, app]);
 
   return (
     <TileTab.Provider value={tabbable}>
@@ -244,7 +243,7 @@ export const Tile = memo(function Tile({
       title={tier === 0 ? app.title : undefined}
       onClick={handleOpen}
       onContextMenu={(e) => {
-        // Touch long-press and Ctrl+click arrive here with the timer running.
+        // Touch long-press and Ctrl+click arrive here with the tile pressed in.
         handlePointerUp();
         if (tileRef.current.contains(e.target)) spawnBurst(...pointIn(e), 'menu');
         handleTileContextMenu(e);
@@ -252,7 +251,8 @@ export const Tile = memo(function Tile({
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onPointerLeave={handlePointerUp}
+      onPointerLeave={() => { handlePointerUp(); setStayed(false); }}
+      onMouseDown={(e) => { if (tileRef.current.contains(e.target)) holdFocus(e); }}
       onPointerOver={(e) => setOverControl(Boolean(controlAt(e)))}
       onClickCapture={handleClickCapture}
       onPointerMove={handlePointerMove}
@@ -414,6 +414,7 @@ export const Tile = memo(function Tile({
       )}
 
       {bursts}
+      <LaunchMark id={app.id} />
 
       {isEditMode && (
         <motion.div

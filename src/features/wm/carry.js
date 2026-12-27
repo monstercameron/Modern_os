@@ -25,6 +25,7 @@ let switching = false;
 /** What the UI draws of it. */
 let carried = null;
 let over = null;
+let atBar = false;
 const listeners = new Set();
 
 const subscribe = (listener) => {
@@ -35,9 +36,11 @@ const subscribe = (listener) => {
 function publish() {
   const nextCarried = hand?.carried ? hand.id : null;
   const nextOver = hand?.over ?? null;
-  if (nextCarried === carried && nextOver === over) return;
+  const nextBar = !!hand?.atBar;
+  if (nextCarried === carried && nextOver === over && nextBar === atBar) return;
   carried = nextCarried;
   over = nextOver;
+  atBar = nextBar;
   for (const listener of [...listeners]) listener();
 }
 
@@ -67,7 +70,7 @@ export function pickUp(id, onArrive) {
   const state = store.getState();
   hand = {
     id, onArrive, home: state.workspaces.current, focus: state.activeId,
-    carried: false, over: null,
+    carried: false, over: null, atBar: false,
   };
   window.addEventListener('pointerup', stopWaiting, true);
 }
@@ -75,8 +78,12 @@ export function pickUp(id, onArrive) {
 /** The pointer holding it is now here. */
 export function carryOver(point) {
   if (!hand) return;
+  hand.atBar = overTaskbar(point);
   const workspace = workspaceAt(point);
-  if (workspace === hand.over) return;
+  if (workspace === hand.over) {
+    publish();
+    return;
+  }
   hand.over = workspace;
   stopWaiting();
   if (workspace !== null && workspace !== store.getState().workspaces.current) {
@@ -160,4 +167,9 @@ export function useIsCarried(id) {
 /** The workspace button a drag is resting on, or null. */
 export function useDropWorkspace() {
   return useSyncExternalStore(subscribe, () => over);
+}
+
+/** Whether a window in hand is over the taskbar. */
+export function useCarryAtBar() {
+  return useSyncExternalStore(subscribe, () => atBar);
 }

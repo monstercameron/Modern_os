@@ -130,13 +130,13 @@ describe('window controls on a tile', () => {
 describe('the window part of the tile menu', () => {
   it('adds one entry to the menu', () => {
     rightClick('terminal');
-    expect(rootLabels()).toEqual(['Open', 'Open Floating', 'Resize', 'Open on Workspace', 'Configure Tile']);
+    expect(rootLabels()).toEqual(['Open', 'Open Floating', 'Place in layout…', 'Resize', 'Open on Workspace', 'Configure Tile']);
     open('terminal');
     rightClick('terminal');
-    expect(rootLabels()).toEqual(['Open', 'Float Window', 'Resize', 'Window', 'Configure Tile']);
+    expect(rootLabels()).toEqual(['Open', 'Float Window', 'Place in layout…', 'Resize', 'Window', 'Configure Tile']);
     open('terminal');
     rightClick('terminal');
-    expect(rootLabels()).toEqual(['Open', 'Float Window 2', 'Resize', 'Windows (2)', 'Configure Tile']);
+    expect(rootLabels()).toEqual(['Open', 'Float Window 2', 'Place in layout…', 'Resize', 'Windows (2)', 'Configure Tile']);
   });
 
   it('offers no second window of a single-window app', () => {

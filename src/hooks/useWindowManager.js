@@ -123,9 +123,9 @@ export function useWindowManager() {
     // Callers pass either an APPS entry or a bare app id.
     const entry = typeof app === 'string' ? APPS.find((a) => a.id === app) : app;
     if (!entry) return;
-    const { float, ...data } = init;
+    const { float, keepOpen, ...data } = init;
     if (float) floatApp(entry, data);
-    else dispatch(actions.openWindow(entry, data));
+    else dispatch(actions.openWindow(entry, data, { keepLauncher: keepOpen }));
   }, []);
 
   /**

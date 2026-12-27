@@ -55,22 +55,22 @@ export function AppFrame({
       >
         <AppHeader title={title} subtitle={subtitle} actions={toolbar} />
 
-        <div className="flex-1 min-h-0 flex app-body">
-          {sidebar && (
-            <div
-              role="group"
-              aria-label={`${title} sidebar`}
-              className="app-sidebar shrink-0 overflow-y-auto border-r"
-              style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-surface-alt)' }}
-            >
-              {sidebar}
-            </div>
-          )}
-          {/* Not a <main>: the desktop is that, and each window is a region in it. */}
-          <div className="flex-1 min-w-0 overflow-y-auto">{children}</div>
-        </div>
-
-        <AppConsole frameRef={frameRef} appId={appId} appTitle={title} {...(consoleConfig || {})} />
+        <AppConsole frameRef={frameRef} appId={appId} appTitle={title} {...(consoleConfig || {})}>
+          <div className="flex-1 min-h-0 flex app-body">
+            {sidebar && (
+              <div
+                role="group"
+                aria-label={`${title} sidebar`}
+                className="app-sidebar shrink-0 overflow-y-auto border-r"
+                style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-surface-alt)' }}
+              >
+                {sidebar}
+              </div>
+            )}
+            {/* Not a <main>: the desktop is that, and each window is a region in it. */}
+            <div className="flex-1 min-w-0 overflow-y-auto">{children}</div>
+          </div>
+        </AppConsole>
       </div>
     </AppContext.Provider>
   );
@@ -96,10 +96,11 @@ export function withConsole(Component, { appId, title, console: consoleConfig })
         className="w-full h-full flex flex-col overflow-hidden"
         style={{ containerType: 'inline-size', backgroundColor: 'var(--theme-surface)', color: 'var(--theme-text)' }}
       >
-        <div className="flex-1 min-h-0 overflow-auto">
-          <Component {...props} />
-        </div>
-        <AppConsole frameRef={frameRef} appId={appId} appTitle={title} {...(consoleConfig || {})} />
+        <AppConsole frameRef={frameRef} appId={appId} appTitle={title} {...(consoleConfig || {})}>
+          <div className="flex-1 min-h-0 overflow-auto">
+            <Component {...props} />
+          </div>
+        </AppConsole>
       </div>
     );
   };

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { useWindowField, oneOf } from "../features/session/appState.js";
 import { AppShell } from "./AppShell.jsx";
 import { store, dispatch, actions, select, useKernel } from "../kernel/index.js";
 import { motion } from "framer-motion";
@@ -13,6 +14,7 @@ import {
   AlertCircle
 } from "lucide-react";
 import eventBus, { TOPICS } from '../utils/eventBus';
+import { useTileWidget } from '../features/wm/tileWidget.js';
 
 /**
  * Task Manager App
@@ -24,8 +26,8 @@ import eventBus, { TOPICS } from '../utils/eventBus';
  */
 export function TaskManagerApp() {
   const [processes, setProcesses] = useState([]);
-  const [sortBy, setSortBy] = useState('name'); // 'name', 'memory', 'cpu'
-  const [sortOrder, setSortOrder] = useState('asc'); // 'asc', 'desc'
+  const [sortBy, setSortBy] = useWindowField('sortBy', 'name', oneOf('name', 'memory', 'cpu')); // 'name', 'memory', 'cpu'
+  const [sortOrder, setSortOrder] = useWindowField('sortOrder', 'asc', oneOf('asc', 'desc')); // 'asc', 'desc'
 
   // Mock resource usage generator
   const generateResourceUsage = useCallback(() => {
@@ -177,6 +179,14 @@ export function TaskManagerApp() {
   const avgCpu = processes.length > 0 
     ? Math.round(processes.reduce((sum, p) => sum + p.cpu, 0) / processes.length)
     : 0;
+
+  const heaviest = processes.reduce((top, p) => (!top || p.memory > top.memory ? p : top), null);
+  useTileWidget({
+    count: processes.length,
+    memory: totalMemory,
+    cpu: avgCpu,
+    top: heaviest ? { name: heaviest.appName, memory: heaviest.memory } : null,
+  });
 
   return (
     <AppShell 

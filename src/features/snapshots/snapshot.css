@@ -1,0 +1,212 @@
+/*
+ * A snapshot tile (SnapshotTile.jsx): a header, and the desktop inside it drawn
+ * small in the middle of what is left, at the shape of the screen.
+ */
+
+.snapshot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  color: var(--theme-text);
+  background: var(--theme-surface);
+}
+
+.snapshot-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 10px;
+}
+
+.snapshot-fit {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  container-type: size;
+}
+
+.snapshot-screen {
+  position: relative;
+  /* The widgets' own layering stays inside the picture. */
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--theme-background);
+  box-shadow: 0 0 0 1px var(--theme-border), 0 6px 18px rgb(0 0 0 / 0.28);
+}
+
+.snapshot-picture {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.snapshot-pane {
+  position: absolute;
+  overflow: hidden;
+  background: var(--theme-surface);
+  box-shadow: inset 0 0 0 1px var(--theme-border);
+}
+
+.snapshot-app {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  transform-origin: top left;
+}
+
+/* Room under a widget for the pane's name. */
+.snapshot-pane .fw > .fw-body {
+  padding-bottom: 22px;
+}
+
+/* A pane's name, over its bottom corner. */
+.snapshot-chip {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  z-index: 42;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--theme-text);
+  background: var(--theme-surface-elevated);
+}
+
+.snapshot-blocks {
+  position: absolute;
+  inset: 0;
+  background: var(--theme-background);
+}
+.snapshot-block {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4);
+}
+
+.snapshot-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--theme-text-muted);
+}
+
+/* The whole picture is the way in. */
+.snapshot-open {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  cursor: zoom-in;
+  background: transparent;
+}
+.snapshot-open:hover {
+  box-shadow: inset 0 0 0 3px var(--theme-accent);
+}
+.snapshot-open:focus-visible {
+  outline: 3px solid var(--theme-focus-ring);
+  outline-offset: -3px;
+}
+
+/* Too small to read, the panes keep their colour and shape but lose their names. */
+@container (max-width: 220px) {
+  .snapshot-chip {
+    display: none;
+  }
+}
+
+/* The way back up, in the taskbar beside the workspaces (LayerTrail.jsx). */
+.snapshot-trail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-right: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.snapshot-up {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px 0 6px;
+  font-weight: 600;
+  color: var(--theme-accent-text);
+  background: var(--theme-accent);
+  border-radius: var(--theme-radius-sm);
+  cursor: pointer;
+}
+.snapshot-trail ol {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  /* The taskbar's ends do not shrink, so long names are cut here instead. */
+  max-width: min(28vw, 360px);
+  overflow: hidden;
+}
+.snapshot-trail li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.snapshot-trail li[aria-hidden] {
+  flex: none;
+}
+.snapshot-crumb {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 4px;
+  color: var(--theme-text-muted);
+  border-radius: var(--theme-radius-sm);
+  cursor: pointer;
+}
+.snapshot-crumb:hover {
+  color: var(--theme-text);
+  background: var(--theme-surface-alt);
+}
+.snapshot-here {
+  padding: 2px 4px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.snapshot-up:focus-visible,
+.snapshot-crumb:focus-visible {
+  outline: 2px solid var(--theme-focus-ring);
+  outline-offset: 1px;
+}
+/* On a phone there is room for the way up and not for the way here. */
+@media (width < 40rem) {
+  .snapshot-trail {
+    margin-right: 0;
+  }
+  .snapshot-trail ol {
+    display: none;
+  }
+}
+/* The narrowest: the arrow alone, still named for where it goes. */
+@media (width < 360px) {
+  .snapshot-up {
+    padding: 0 6px;
+    font-size: 0;
+  }
+}

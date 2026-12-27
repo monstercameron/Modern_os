@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useEffect, useState } from 'react';
 import { motion, AnimatePresence, useIsPresent } from 'framer-motion';
 import { DesktopGrid } from '../../components/DesktopGrid.jsx';
-import { useKernel, dispatch, actions, select } from '../../kernel/index.js';
+import { useKernel, dispatch, actions, select, store } from '../../kernel/index.js';
 import keymap, { SCOPES } from '../../services/keymap.js';
 import eventBus from '../../utils/eventBus.js';
 import { LAUNCHER_PAN, LAUNCHER_ZOOM } from '../../components/DesktopGrid.jsx';
@@ -10,6 +10,8 @@ import { useInertWhenClosed } from '../../hooks/useInertWhenClosed.js';
 import { useMotion } from '../../hooks/useMotion.js';
 import { AppList } from './AppList.jsx';
 import { turnstileIn, turnstileOut } from './turnstile.js';
+import { describeLaunch, reportLaunch } from './keepOpen.js';
+import { LaunchToast } from './LaunchFeedback.jsx';
 
 /** One of the two screens. On its way out it is no longer part of the page. */
 function Layer(props) {
@@ -21,8 +23,8 @@ function Layer(props) {
  * The start screen, presented as an overlay above the windows.
  *
  * Tapping the WM modifier on its own opens it; Esc, a click on the backdrop, or
- * launching an app closes it. While it is open the launcher scope is active, so
- * its bindings shadow the desktop's.
+ * launching an app closes it, unless Ctrl (Cmd) is held for the launch. While it
+ * is open the launcher scope is active, so its bindings shadow the desktop's.
  */
 export function Launcher({ apps, badges, onOpen, onQuick, animatingBadge }) {
   const open = useKernel(select.isLauncherOpen);
@@ -61,9 +63,17 @@ export function Launcher({ apps, badges, onOpen, onQuick, animatingBadge }) {
   };
 
   const launch = useCallback((app, init) => {
-    launched.current = typeof app === 'string' ? app : app.id;
+    const id = typeof app === 'string' ? app : app.id;
+    if (init?.keepOpen) {
+      const before = store.getState();
+      onOpen(app, init);
+      const entry = apps.find((a) => a.id === id);
+      if (entry) reportLaunch(describeLaunch(before, store.getState(), entry));
+      return;
+    }
+    launched.current = id;
     onOpen(app, init);
-  }, [onOpen]);
+  }, [apps, onOpen]);
 
   // In, each time the tiles come up. Two frames on, when the rows are measured.
   useEffect(() => {
@@ -209,6 +219,7 @@ export function Launcher({ apps, badges, onOpen, onQuick, animatingBadge }) {
               )}
             </AnimatePresence>
           </motion.div>
+          <LaunchToast />
         </motion.div>
       )}
     </AnimatePresence>

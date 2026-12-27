@@ -9,6 +9,7 @@ import { SettingsApp as RawSettingsApp } from '../../apps/SettingsApp.jsx';
 import { TaskManagerApp as RawTaskManagerApp } from '../../apps/TaskManagerApp.jsx';
 import { TileConfiguratorApp as RawTileConfiguratorApp } from '../../apps/TileConfiguratorApp.jsx';
 import { store, dispatch, actions } from '../../kernel/index.js';
+import { placeLabel } from '../../kernel/rooms.js';
 import { useTheme } from '../../ThemeContext.jsx';
 import keymap, { MOD_CHOICES } from '../../services/keymap.js';
 
@@ -78,14 +79,17 @@ export const TaskManagerApp = withConsole(RawTaskManagerApp, {
       }
       if (/running|list|window/.test(q)) {
         return state.windows.length
-          ? state.windows.map((w) => `${w.id}  ${w.t} — workspace ${w.ws}${w.floating ? ', floating' : ''}${w.m ? ', minimized' : ''}`).join('\n')
+          ? state.windows.map((w) => `${w.id}  ${w.t} — ${placeLabel(state.windows, w.ws)}${w.floating ? ', floating' : ''}${w.m ? ', minimized' : ''}`).join('\n')
           : 'Nothing is running.';
       }
       if (/busiest|most/.test(q)) {
         const counts = {};
         state.windows.forEach((w) => { counts[w.ws] = (counts[w.ws] || 0) + 1; });
         const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-        return top ? `Workspace ${top[0]} has the most, with ${top[1]} windows.` : 'No windows open.';
+        if (!top) return 'No windows open.';
+        const [ws, n] = top;
+        const where = /^\d+$/.test(ws) ? `Workspace ${ws}` : placeLabel(state.windows, ws);
+        return `${where} has the most, with ${n} windows.`;
       }
       return null;
     },

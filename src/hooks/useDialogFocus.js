@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from 'react';
 import keymap, { SCOPES } from '../services/keymap.js';
+import { Miniature } from '../components/miniature.js';
 import { focusablesIn, wrapTab } from '../utils/focus.js';
 
 /**
@@ -20,12 +21,16 @@ import { focusablesIn, wrapTab } from '../utils/focus.js';
 export function useDialogFocus(ref, { open = true, onClose, name, holdChords = false }) {
   const close = useRef(onClose);
   useLayoutEffect(() => { close.current = onClose; });
+  // A dialog seen in a snapshot's picture of an app takes no keys from anyone.
+  const pictured = useContext(Miniature);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || pictured) return undefined;
     const opener = document.activeElement;
     const root = ref.current;
-    if (root && !root.contains(opener)) {
+    // One coming back with its window does not take the keyboard from another.
+    const behind = root?.closest('[data-window][data-focused="false"]');
+    if (root && !behind && !root.contains(opener)) {
       (focusablesIn(root)[0] || root).focus({ preventScroll: true });
     }
 
@@ -43,7 +48,7 @@ export function useDialogFocus(ref, { open = true, onClose, name, holdChords = f
       const here = !at || at === document.body || root?.contains(at);
       if (here && opener?.isConnected && opener !== document.body) opener.focus({ preventScroll: true });
     };
-  }, [ref, open, name]);
+  }, [ref, open, name, pictured]);
 
   return useCallback((e) => {
     if (e.key === 'Tab') {

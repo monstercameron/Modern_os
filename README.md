@@ -20,6 +20,8 @@ Windows open into a dwindle layout: the first window owns the viewport, each new
 
 A floating window stays where you drop it, including part way off the sides or the bottom; the taskbar is the ceiling. If one is too far off to take hold of, right-click it or its taskbar button and pick **Center on screen**, or press `Ctrl+Shift+Alt+C`.
 
+The two ends of the taskbar always stay on screen. The window buttons share what is between: names while they fit, then app icons, then a list that scrolls by wheel, swipe or its arrows and keeps the focused window in view. On a phone the workspace buttons fold into the current one; press it to see the rest.
+
 To take a window to another workspace, drag it by its grab handle onto a workspace button in the taskbar. Let go there to send it, or keep holding until that workspace comes up and place it yourself; a tiled window shows the usual drop preview. `Esc` puts it back where it was. Nothing snaps or docks while the pointer is over the taskbar.
 
 Snapping and dragging by hand imply floating, because you cannot drag something the layout is positioning for you. The two-axis state machine that decides all of this — placement × display — lives in `src/kernel/windowState.js` and refuses transitions rather than inventing them.
@@ -45,7 +47,10 @@ Hold `Ctrl+Shift` for a moment and the current bindings appear, read from the li
 | `$mod+S` | Resize mode: bare arrows size, `Esc` leaves |
 | `$mod+V` · `$mod+F` | Toggle tiling/floating · toggle maximize |
 | `$mod+Alt+V` | Bring the floating windows back to the front |
+| `$mod+Alt+F` | Focus view (also a taskbar button): the focused tile large, the others as small live views round it; click one to swap |
+| `$mod+Alt+Enter` | In focus view: add the Tab-focused small tile to the middle, or send the focused middle tile back |
 | `$mod+Alt+C` | Center the focused floating window on screen |
+| `$mod+Alt+L` | Save this workspace as a layout (also a taskbar button) |
 | `$mod+H` · `$mod+U` | Hide the focused window · unhide the last one |
 | `$mod+Alt+U` | Pick from the hidden windows |
 | `$mod+Y` · `$mod+Alt+Y` | Flip the focused split · rotate the whole layout |
@@ -56,11 +61,29 @@ Hold `Ctrl+Shift` for a moment and the current bindings appear, read from the li
 | `$mod+/` | List the shortcuts, and stay until closed |
 | `$mod+\` | Where the next window lands: auto, beside, below |
 | `$mod+Space` · `$mod+G` | Start screen · desktop agent |
+| `Ctrl+click` · `Ctrl+Enter` | On the start screen (`Cmd` on a Mac): open it and keep the start screen up, to open the next |
+| Press and hold a tile · `Shift+Enter` | On the start screen: choose where on the desktop it goes |
 | `` $mod+` `` | The focused app's own agent |
 
 With `$mod` set to `Alt`, the chords written `$mod+Alt` use `Shift` instead, so they stay distinct. Tiled splits can also be dragged by the gap between them, and double-clicking a gap equalizes.
 
 Tab belongs to the focused window: it wraps inside it rather than walking out through the window behind and on into the taskbar. Moving between windows is what the chords above are for.
+
+The middle of focus view splits like the tiling desktop. Drag a small tile onto the side of a middle tile to share its space, or onto its centre to replace it; a dashed box shows where it will land, and `Esc` cancels. Middle tiles are resized by the gap between them, and go back to the ring by dragging them out by the move button, with **Send to the ring**, or from the right-click menu (**Add to center** and **Send to ring**). At least one always stays. With several there, clicking a small tile trades it with the focused one. The arrangement belongs to the view: the tiling underneath is left as it was.
+
+In focus view, a small tile can be dragged to the top, bottom, left or right of the screen, and its place along that side is where you let go. The middle takes whatever is left, so a side with nothing on it costs nothing. The same from its right-click menu (**Move to side**), or with the tile focused: an arrow sends it to that side, `Shift` with an arrow moves it along. A side keeps its place when its tile trades with the middle one, each workspace remembers its arrangement, and **Arrange sides automatically** hands it back. **Arrange along top and left** puts every small tile on those two sides at once. However they are arranged, the gap is the same everywhere and the tiles on a side share its whole length.
+
+## Saved layouts
+
+**Save layout** (taskbar button, right-click menus, or `$mod+Alt+L`) keeps the workspace on screen under a name: its windows and what they were showing, the splits, stacks, floating positions and focus view. Each one gets a tile with a small picture of it at the front of the start screen, and is stored in the browser.
+
+Opening a tile never closes anything. It goes to a workspace already holding exactly those apps, else an empty one, adding one if need be. An app that may only be open once moves over. A layout is renamed, updated to the current arrangement or deleted from its tile's menu (`F2` and `Delete` work too); updating and deleting can be undone.
+
+## Placing a tile
+
+Press and hold a tile on the start screen and it lifts: the start screen steps aside and the desktop shows where a release would put it. A side of a window splits it, the middle stacks (in focus view it replaces, and the screen's edges take a tile into the ring), the middle of a snapshot tile takes it inside, and an empty desktop just takes it. An app that may only be open once moves there, and a saved layout's tile goes in as a snapshot. Letting go on the taskbar, or `Esc`, goes back to the start screen.
+
+Moving before the hold completes still reorders the tiles. With a finger, the hold also opens the tile's menu; let go to use it, or drag on to place. **Place in layout** in that menu, and `Shift+Enter`, do the same with nothing held: click where it goes, or use the arrows for a side and `Space` for the middle, then `Enter`. Tile resize mode, which a long press used to enter, is in the tile's menu under **Resize**.
 
 ## Tiles are alive
 
@@ -100,7 +123,7 @@ The rule the layering enforces: **UI dispatches actions and reads selectors; it 
 
 ## Agents
 
-Every app has a console on `~` that answers from that app's live state, and the desktop has one of its own on `$mod+G` — an app like any other, so the tiling engine places it beside the work it is talking about instead of over it.
+Every app has a console on `~` that answers from that app's live state, and the desktop has one of its own on `$mod+G` — an app like any other, so the tiling engine places it beside the work it is talking about instead of over it. The console has tabs, each with its own transcript, draft and Up/Down history; once the tab strip has focus, the arrows, Home, End and Delete work it.
 
 ![Four apps tiled across the workspace, each showing live values](docs/screenshots/apps.png)
 

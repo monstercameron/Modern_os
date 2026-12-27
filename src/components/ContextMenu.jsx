@@ -22,6 +22,7 @@ const menuName = ({ contextType, metadata }) =>
  * the viewport as soon as it is transformed (every tilting tile is).
  *
  * An item with a `submenu` array opens those items beside it, to any depth.
+ * A `disabled` one can be reached and read but not chosen; `note` says why.
  *
  * Arrows, Home, End, Enter, Space and Escape work while it is open; Right opens
  * a submenu, Left or Escape closes just that submenu.
@@ -151,7 +152,7 @@ function MenuTree({ x, y, items, label, onClose, onSelectItem }) {
   const activate = (level, index, enter) => {
     clearTimeout(pending.current);
     const item = rows[level]?.[index];
-    if (!item) return;
+    if (!item || item.disabled) return;
     if (item.submenu) {
       openSubmenu(level, index, enter);
       return;
@@ -171,7 +172,7 @@ function MenuTree({ x, y, items, label, onClose, onSelectItem }) {
 
   const point = (level, index, e) => {
     clearTimeout(pending.current);
-    const hasSubmenu = Boolean(rows[level][index].submenu);
+    const hasSubmenu = Boolean(rows[level][index].submenu) && !rows[level][index].disabled;
     const submenu = panels.current[level + 1];
     if (submenu && expanded[level] !== index) {
       const to = { x: e.clientX, y: e.clientY };
@@ -203,7 +204,8 @@ function MenuTree({ x, y, items, label, onClose, onSelectItem }) {
         ArrowUp: () => move(index < 0 ? -1 : index - 1),
         Home: () => move(0),
         End: () => move(-1),
-        ArrowRight: () => rows[level][index]?.submenu && openSubmenu(level, index, true),
+        ArrowRight: () => rows[level][index]?.submenu && !rows[level][index].disabled
+          && openSubmenu(level, index, true),
         ArrowLeft: () => expanded.length && closeSubmenu(),
         Enter: () => activate(level, index, true),
         ' ': () => activate(level, index, true),
@@ -278,6 +280,8 @@ function MenuTree({ x, y, items, label, onClose, onSelectItem }) {
             data-menu-active={active || undefined}
             role={checkable ? 'menuitemradio' : 'menuitem'}
             aria-checked={checkable ? item.checked : undefined}
+            // Not `disabled`, which the keyboard could not reach to hear why.
+            aria-disabled={item.disabled || undefined}
             aria-haspopup={item.submenu ? 'menu' : undefined}
             aria-expanded={item.submenu ? open : undefined}
             aria-controls={open ? `${baseId}${item.id}-menu` : undefined}
@@ -286,8 +290,11 @@ function MenuTree({ x, y, items, label, onClose, onSelectItem }) {
             onClick={(e) => activate(level, index, e.detail === 0)}
             onMouseEnter={(e) => point(level, index, e)}
             onMouseMove={(e) => point(level, index, e)}
-            className="cursor-pointer disabled:cursor-not-allowed w-full px-3 py-1.5 text-left text-sm font-medium flex items-center gap-2 outline-none whitespace-nowrap"
-            style={{
+            className="cursor-pointer aria-disabled:cursor-not-allowed w-full px-3 py-1.5 text-left text-sm font-medium flex items-center gap-2 outline-none whitespace-nowrap"
+            style={item.disabled ? {
+              backgroundColor: active ? 'color-mix(in srgb, var(--theme-text) 12%, transparent)' : 'transparent',
+              color: 'var(--theme-text-muted)',
+            } : {
               backgroundColor: active
                 ? 'var(--theme-accent)'
                 : open ? 'color-mix(in srgb, var(--theme-accent) 30%, transparent)' : 'transparent',
@@ -295,7 +302,10 @@ function MenuTree({ x, y, items, label, onClose, onSelectItem }) {
             }}
           >
             <span aria-hidden="true" className="w-5 text-center opacity-80 flex-shrink-0">{item.icon}</span>
-            <span className="flex-1">{item.label}</span>
+            <span className="flex-1">
+              {item.label}
+              {item.note && <span className="block text-[11px] font-normal">{item.note}</span>}
+            </span>
             {checkable && <span aria-hidden="true" className="w-3">{item.checked ? '✓' : ''}</span>}
             {item.submenu && <span aria-hidden="true" className="w-3">▸</span>}
           </button>

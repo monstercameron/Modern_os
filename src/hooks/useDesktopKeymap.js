@@ -8,6 +8,7 @@ import eventBus from '../utils/eventBus.js';
 import { APP_CONSOLE_OPEN } from '../features/agent/desktopAgent.js';
 import { hintStackDirection } from '../features/wm/stackMotion.js';
 import { cycleRegion, watchShellFocus } from '../utils/shellFocus.js';
+import { askSave } from '../features/layouts/layoutCommands.js';
 
 /**
  * The desktop's key bindings.
@@ -70,6 +71,15 @@ export function useDesktopKeymap() {
       ]);
     }
 
+    // ---- snapshots ----
+    bindings.push(
+      ['$mod+enter', onFocused((id) => dispatch(actions.enterSnapshot(id))),
+        { description: 'Open the focused snapshot', owner: 'desktop', repeat: false }],
+      // Under the start screen too: an empty snapshot opens onto it.
+      ['$mod+backspace', () => dispatch(actions.leaveSnapshot()),
+        { description: 'Up a layer, out of a snapshot', owner: 'desktop', repeat: false }],
+    );
+
     // ---- windows ----
     bindings.push(
       // Ctrl+Shift+Q is the browser's on some platforms, so close uses X.
@@ -102,7 +112,21 @@ export function useDesktopKeymap() {
       // tile (features/wm/pointerLayers.js); this is how they all come back.
       ['$mod+$alt+v', onWindows(() => dispatch(actions.raiseFloating())),
         { description: 'Bring floating windows to the front', owner: 'desktop', repeat: false }],
+      ['$mod+$alt+f', onWindows(() => dispatch(actions.toggleFocusView())),
+        { description: 'Focus view: one window large, the rest around it', owner: 'desktop', repeat: false }],
+      ['$mod+$alt+enter', onWindows(() => {
+        const state = store.getState();
+        if (!select.focusViewOn(state)) return;
+        // On a small tile, which Tab reaches, it comes in; otherwise the one in use leaves.
+        const small = document.activeElement?.closest?.('[data-focus-thumb], [data-focus-action]')
+          ?.closest('[data-window-id]')?.getAttribute('data-window-id');
+        dispatch(small ? actions.placeInFocus(small) : actions.sendToFocusRing(state.activeId));
+      }), { description: 'Focus view: add the small tile to the center, or send one back', owner: 'desktop', repeat: false }],
     );
+
+    // Also under the start screen: saving disturbs nothing.
+    bindings.push(['$mod+$alt+l', () => askSave(),
+      { description: 'Save this workspace as a layout', owner: 'desktop', repeat: false }]);
 
     // ---- layout ----
     const NEXT_PREFERENCE = { auto: 'v', v: 'h', h: null };
@@ -128,9 +152,12 @@ export function useDesktopKeymap() {
       const { windows, workspaces } = store.getState();
       const me = windows.find((w) => w.id === id);
       if (!me) return null;
+      // Nearest as drawn, which in focus view is not where the layout has it.
+      const drawn = select.focusPlaces(store.getState());
+      const at = (w) => drawn?.get(w.id)?.slot ?? w.b;
       const away = (w) => Math.hypot(
-        w.b.x + w.b.w / 2 - me.b.x - me.b.w / 2,
-        w.b.y + w.b.h / 2 - me.b.y - me.b.h / 2,
+        at(w).x + at(w).w / 2 - at(me).x - at(me).w / 2,
+        at(w).y + at(w).h / 2 - at(me).y - at(me).h / 2,
       );
       return windows
         .filter((w) => w.id !== id && w.ws === workspaces.current && !w.m && !w.floating)
@@ -201,9 +228,13 @@ export function useDesktopKeymap() {
     // Not $mod+R: Ctrl+Shift+R is the browser's hard reload, and it was also
     // sitting under a stray settings-reset listener. S for size.
     bindings.push(['$mod+s', () => {
-      const { resizeMode, launcherOpen } = store.getState();
+      const state = store.getState();
+      const { resizeMode, launcherOpen } = state;
+      // The focus view sizes a lone middle tile itself; a shared middle has dividers.
+      const fixed = select.focusViewOn(state) && !select.focusCentreShared(state)
+        && !state.windows.find((w) => w.id === state.activeId)?.floating;
       // Leaving is always allowed; entering needs a window you can see.
-      if (resizeMode || !launcherOpen) setResizeMode(!resizeMode);
+      if (resizeMode || (!launcherOpen && !fixed)) setResizeMode(!resizeMode);
     }, { description: 'Resize mode: arrows size, Esc leaves', owner: 'desktop', repeat: false }]);
 
     for (const [direction] of DIRECTIONS) {

@@ -347,7 +347,8 @@ export function createKeymap({ mod = 'alt' } = {}) {
     }
 
     if (isModKey(event)) {
-      modDownAlone = true;
+      // A held key repeats on some systems; that is not a fresh press.
+      if (!event.repeat) modDownAlone = true;
       return;
     }
     modDownAlone = false;
@@ -404,6 +405,12 @@ export function createKeymap({ mod = 'alt' } = {}) {
     }
   }
 
+  // A modifier held for a click was not tapped on its own.
+  function handlePointerDown() {
+    modDownAlone = false;
+    cancelHold();
+  }
+
   function handleBlur() {
     modDownAlone = false;
     heldModifiers.clear();
@@ -416,11 +423,13 @@ export function createKeymap({ mod = 'alt' } = {}) {
     target.addEventListener('keydown', handleKeyDown);
     target.addEventListener('keyup', handleKeyUp);
     target.addEventListener('blur', handleBlur);
+    target.addEventListener('pointerdown', handlePointerDown, true);
     return () => {
       attached = false;
       target.removeEventListener('keydown', handleKeyDown);
       target.removeEventListener('keyup', handleKeyUp);
       target.removeEventListener('blur', handleBlur);
+      target.removeEventListener('pointerdown', handlePointerDown, true);
     };
   }
 

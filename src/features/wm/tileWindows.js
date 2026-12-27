@@ -7,6 +7,7 @@ import { SN } from '../../utils/constants.js';
 import { MENU_ACTIONS } from '../../utils/contextMenuStateMachine.js';
 import { isSingleInstance, getMaxInstances } from '../../config/manifests.js';
 import { store, dispatch, actions } from '../../kernel/index.js';
+import { placeLabel, sameRealm } from '../../kernel/rooms.js';
 import { floatApp, windowToFloat } from './floatApp.js';
 
 /** Oldest first, so a window keeps its number while others are used. */
@@ -23,12 +24,14 @@ const windowMode = (w) => {
   return w.floating ? 'floating' : 'tiled';
 };
 
-export const describeWindow = (w) => `workspace ${w.ws}, ${windowMode(w)}`;
+export const describeWindow = (w) => `${placeLabel(store.getState().windows, w.ws)}, ${windowMode(w)}`;
 
 /** Whether "New Window" would make one: the app allows it and has one already. */
 export function canOpenAnother(state, appId) {
-  const count = state.windows.filter((w) => w.appId === appId).length;
-  return count > 0 && !isSingleInstance(appId) && count < getMaxInstances(appId);
+  const open = state.windows.filter((w) => w.appId === appId);
+  // The limit is for each desktop: a snapshot's windows are its own.
+  const here = open.filter((w) => sameRealm(w.ws, state.workspaces.current)).length;
+  return open.length > 0 && !isSingleInstance(appId) && here < getMaxInstances(appId);
 }
 
 /** Changes when anything a tile shows about its windows does, and only then. */
@@ -118,6 +121,11 @@ function windowItems(state, w) {
   const key = (name) => `win-${w.id}-${name}`;
   const item = (name, label, icon, op) => entry(key(name), label, icon, { op, id: w.id });
   const max = w.sn === SN.FULL;
+  // As in the window's own menu: no snapping a tile of a focus view.
+  const snaps = state.focusViews[w.ws] && !w.floating ? [] : [
+    item('left', 'Snap Left', '◀', 'snapLeft'),
+    item('right', 'Snap Right', '▶', 'snapRight'),
+  ];
 
   return [
     item('focus', 'Focus', '◎', 'focus'),
@@ -125,8 +133,7 @@ function windowItems(state, w) {
     max ? item('max', 'Restore Size', '❒', 'unmaximize') : item('max', 'Maximize', '□', 'maximize'),
     w.m ? item('min', 'Restore', '▲', 'restore') : item('min', 'Minimize', '−', 'minimize'),
     separator(key('sep-snap')),
-    item('left', 'Snap Left', '◀', 'snapLeft'),
-    item('right', 'Snap Right', '▶', 'snapRight'),
+    ...snaps,
     {
       id: key('move'),
       label: 'Move to Workspace',

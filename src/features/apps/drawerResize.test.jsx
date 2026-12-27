@@ -28,7 +28,10 @@ function openConsole() {
 const height = (handle) => Number(handle.getAttribute('aria-valuenow'));
 // jsdom has no PointerEvent, so fireEvent.pointer* would drop clientY.
 const pointer = (el, type, clientY) =>
-  fireEvent(el, new MouseEvent(type, { bubbles: true, cancelable: true, clientY, button: 0 }));
+  // A real drag's moves say the button is held; a move without it is a lost release.
+  fireEvent(el, new MouseEvent(type, {
+    bubbles: true, cancelable: true, clientY, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+  }));
 
 afterEach(() => { cleanup(); remove(SLICE); });
 

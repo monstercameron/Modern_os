@@ -1,0 +1,88 @@
+/*
+ * The console drawer's tabs (ConsoleTabStrip.jsx).
+ *
+ * Motion after Windows 8: the underline grows out from the middle of the chosen
+ * tab, a new tab slides into the strip, and the transcript slides in from the
+ * side its tab is on. Reduced motion keeps the fades and drops the travel; at
+ * "none" --motion-speed is 0, and index.css covers the system setting.
+ */
+
+[data-console-tablist] {
+  /* The strip measures where its tabs are from its own edge. */
+  position: relative;
+  scrollbar-width: none;
+}
+[data-console-tablist]::-webkit-scrollbar {
+  display: none;
+}
+
+/* With the scrollbar gone, a fade says there is more that way. */
+[data-console-tablist][data-more-before] {
+  mask-image: linear-gradient(to right, transparent, #000 20px);
+}
+[data-console-tablist][data-more-after] {
+  mask-image: linear-gradient(to left, transparent, #000 20px);
+}
+[data-console-tablist][data-more-before][data-more-after] {
+  mask-image: linear-gradient(to right, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+}
+
+[data-console-tab]::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background-color: var(--theme-accent);
+  scale: 0 1;
+  transition: scale calc(167ms * var(--motion-speed, 1)) cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+[data-console-tab][aria-selected='true']::after {
+  scale: 1 1;
+}
+
+[data-console-tab][data-entering] {
+  animation: console-tab-in calc(267ms * var(--motion-speed, 1)) cubic-bezier(0.1, 0.9, 0.2, 1) backwards;
+}
+
+[data-console-turn] {
+  animation: console-turn calc(367ms * var(--motion-speed, 1)) cubic-bezier(0.1, 0.9, 0.2, 1) backwards;
+}
+[data-console-turn='forward'] {
+  --console-turn: 24px;
+}
+[data-console-turn='back'] {
+  --console-turn: -24px;
+}
+
+@keyframes console-tab-in {
+  from {
+    opacity: 0;
+    translate: var(--console-slide, -12px) 0;
+  }
+}
+
+@keyframes console-turn {
+  from {
+    opacity: 0;
+    translate: var(--console-turn, 0) 0;
+  }
+}
+
+:root[data-motion='reduced'] [data-console-tab] {
+  --console-slide: 0px;
+}
+:root[data-motion='reduced'] [data-console-turn] {
+  --console-turn: 0px;
+}
+:root[data-motion='reduced'] [data-console-tab]::after {
+  transition: none;
+}
+
+/* Forced colours drop the fill, which would leave no tab looking chosen. */
+@media (forced-colors: active) {
+  [data-console-tab][aria-selected='true']::after {
+    background-color: Highlight;
+  }
+}

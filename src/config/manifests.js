@@ -4,6 +4,28 @@
  */
 
 export const APP_MANIFESTS = {
+  // A snapshot placed on a desktop as a tile (kernel/rooms.js).
+  snapshot: {
+    id: "snapshot",
+    title: "Snapshot",
+    permissions: {
+      network: false,
+      storage: true,
+      location: false,
+      camera: false,
+      microphone: false,
+    },
+    features: {
+      notifications: false,
+      background: false,
+      multiWindow: true,
+    },
+    capabilities: {
+      maxInstances: 20,
+      singleInstance: false,
+    },
+  },
+
   agent: {
     id: "agent",
     title: "Agent",

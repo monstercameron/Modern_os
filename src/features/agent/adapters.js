@@ -18,6 +18,7 @@
 
 import { APPS } from '../../config/apps.js';
 import { SN } from '../../utils/constants.js';
+import { isRoom } from '../../kernel/rooms.js';
 import { runDesktopAgent } from './desktopAgent.js';
 
 export const windowState = (w) => {
@@ -33,6 +34,7 @@ export const describeWindow = (w, focusedId) => ({
   app: APPS.find((a) => a.id === w.appId)?.title ?? w.appId,
   title: w.t,
   workspace: w.ws,
+  place: isRoom(w.ws) ? 'inside a snapshot' : `workspace ${w.ws}`,
   state: windowState(w),
   focused: w.id === focusedId,
 });
@@ -40,7 +42,7 @@ export const describeWindow = (w, focusedId) => ({
 const summarize = (windows) => (windows.length
   ? [
     `${windows.length} window${windows.length === 1 ? '' : 's'} in context:`,
-    ...windows.map((w) => `${w.title} — ${w.app} app, workspace ${w.workspace}, ${w.state}${w.focused ? ', focused' : ''}`),
+    ...windows.map((w) => `${w.title} — ${w.app} app, ${w.place}, ${w.state}${w.focused ? ', focused' : ''}`),
   ].join('\n')
   : 'No window is in context.');
 

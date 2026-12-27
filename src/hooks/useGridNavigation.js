@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * @param {Array}   opts.items      - the visible items, in DOM order
  * @param {object}  opts.containerRef
  * @param {string}  opts.itemSelector - selects the tile elements
- * @param {Function} opts.onActivate - called with the item when chosen
+ * @param {Function} opts.onActivate - called with the item, its index and the key event
  */
 export function useGridNavigation({ items, containerRef, itemSelector = '[data-tile]', onActivate }) {
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -122,13 +122,13 @@ export function useGridNavigation({ items, containerRef, itemSelector = '[data-t
     if (key === 'Enter' || key === ' ') {
       const index = activeRef.current;
       if (index >= 0 && items[index]) {
-        onActivate?.(items[index], index);
+        onActivate?.(items[index], index, e);
         return true;
       }
       // Nothing selected yet: Enter takes the first result, which is what a
       // type-to-filter flow expects.
       if (items.length > 0) {
-        onActivate?.(items[0], 0);
+        onActivate?.(items[0], 0, e);
         return true;
       }
     }

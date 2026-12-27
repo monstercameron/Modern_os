@@ -219,7 +219,7 @@ export function AgentOverlay() {
                         : <Plus size={13} className="shrink-0" style={muted} />}
                       <span className="truncate font-medium">{info.title}</span>
                       <span className="ml-auto shrink-0 text-[11px]" style={muted}>
-                        {info.app} · workspace {info.workspace} · {info.state}
+                        {info.app} · {info.place} · {info.state}
                         {info.focused ? ' · focused' : ''}
                       </span>
                     </button>

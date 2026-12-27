@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { useWindowField, indexUnder, isText, oneOf } from '../session/appState.js';
 import {
   Plus, Check, Trash2, ChevronLeft, ChevronRight, ArrowUp, ArrowDown,
   Eye, Pencil, Play, Maximize2,
@@ -10,6 +11,15 @@ import {
 import { TASKS, NOTES, EVENTS, PEOPLE, personById } from './demoData.js';
 import { useExampleState } from './exampleData.js';
 import { useIntent } from './intents.js';
+import { useTileWidget } from '../wm/tileWidget.js';
+
+/** A document for a tile: its written lines without the markup, under `title` or else the first. */
+const forTile = (text, title) => {
+  const lines = text.split('\n').map((l) => l.replace(/^#+\s*|\*\*/g, '').trim()).filter(Boolean);
+  const head = title ?? lines[0] ?? '';
+  if (lines[0] === head) lines.shift();
+  return { title: head, tail: lines.slice(-12).join('\n') };
+};
 
 /* ----------------------------------------------------------------- Tasks */
 
@@ -17,9 +27,9 @@ const PRIORITIES = ['low', 'medium', 'high'];
 
 export function TasksApp() {
   const [tasks, setTasks] = useExampleState('tasks', TASKS);
-  const [filter, setFilter] = useState('open');
-  const [tag, setTag] = useState('all');
-  const [draft, setDraft] = useState('');
+  const [filter, setFilter] = useWindowField('filter', 'open', oneOf('open', 'done', 'all'));
+  const [tag, setTag] = useWindowField('tag', 'all');
+  const [draft, setDraft] = useWindowField('draft', '');
   /** The task being renamed, if any. */
   const [editing, setEditing] = useState(null);
   const addRef = useRef(null);
@@ -64,6 +74,13 @@ export function TasksApp() {
     setTasks((p) => [{ id: `t${Date.now()}`, title: title.trim(), done: false, priority: 'medium', due: 'Today', tag: tag === 'all' ? 'new' : tag }, ...p]);
     setDraft('');
   };
+
+  const open = tasks.filter((t) => !t.done);
+  useTileWidget({
+    open: open.length,
+    done,
+    next: open.slice(0, 8).map((t) => ({ title: t.title, high: t.priority === 'high' })),
+  });
 
   return (
     <AppFrame
@@ -205,9 +222,9 @@ function renderMarkdown(src) {
 
 export function NotesApp() {
   const [notes, setNotes] = useExampleState('notes', NOTES);
-  const [selected, setSelected] = useState(() => notes[0]?.id);
-  const [mode, setMode] = useState('write');
-  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useWindowField('selected', () => notes[0]?.id, (v) => notes.some((n) => n.id === v));
+  const [mode, setMode] = useWindowField('mode', 'write', oneOf('write', 'preview'));
+  const [query, setQuery] = useWindowField('query', '');
 
   const create = () => {
     const n = { id: `n${Date.now()}`, title: 'Untitled', updated: 'just now', tag: 'new', body: '# Untitled\n\n' };
@@ -226,6 +243,10 @@ export function NotesApp() {
   const note = notes.find((n) => n.id === selected);
 
   const update = (changes) => setNotes((p) => p.map((n) => (n.id === selected ? { ...n, ...changes, updated: 'just now' } : n)));
+
+  useTileWidget(note
+    ? { note: true, ...forTile(note.body, note.title) }
+    : { note: false });
 
   return (
     <AppFrame
@@ -307,7 +328,7 @@ export function NotesApp() {
 /* -------------------------------------------------------------- Calendar */
 
 export function CalendarApp() {
-  const [day, setDay] = useState(0);
+  const [day, setDay] = useWindowField('day', 0, indexUnder(3));
   const [events, setEvents] = useExampleState('events', EVENTS);
   const [adding, setAdding] = useState(false);
   useIntent('calendar', ({ action }) => { if (action === 'addEvent') setAdding(true); });
@@ -326,6 +347,12 @@ export function CalendarApp() {
     setAdding(false);
     setForm({ title: '', start: '10:00', end: '11:00' });
   };
+
+  useTileWidget({
+    label: labels[day],
+    events: [...forDay].sort((a, b) => a.start.localeCompare(b.start))
+      .map((e) => ({ start: e.start, end: e.end, title: e.title })),
+  });
 
   return (
     <AppFrame
@@ -436,11 +463,11 @@ const SAMPLE_DOCUMENT =
 export function TextApp({ init }) {
   // A file opened from elsewhere is its own window; the scratch document is saved.
   const [saved, setSaved] = useExampleState('text', SAMPLE_DOCUMENT);
-  const [opened, setOpened] = useState(init?.body);
+  const [opened, setOpened] = useWindowField('opened', init?.body, isText);
   const text = opened ?? saved;
   const setText = opened === undefined ? setSaved : setOpened;
   const editor = useRef(null);
-  const [mode, setMode] = useState('write');
+  const [mode, setMode] = useWindowField('mode', 'write', oneOf('write', 'preview'));
 
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
   const lines = text.split('\n').length;
@@ -453,6 +480,8 @@ export function TextApp({ init }) {
     const to = el ? el.selectionEnd : text.length;
     setText(`${text.slice(0, from)}${before}${text.slice(from, to) || 'text'}${after}${text.slice(to)}`);
   };
+
+  useTileWidget({ ...forTile(text), words });
 
   return (
     <AppFrame
@@ -515,11 +544,16 @@ const SLIDES = [
 ];
 
 export function PresentationApp() {
-  const [i, setI] = useState(0);
-  const [presenting, setPresenting] = useState(false);
-  const [showNotes, setShowNotes] = useState(true);
+  const [i, setI] = useWindowField('slide', 0, indexUnder(SLIDES.length));
+  const [presenting, setPresenting] = useWindowField('presenting', false);
+  const [showNotes, setShowNotes] = useWindowField('showNotes', true);
 
   const go = (n) => setI(Math.max(0, Math.min(SLIDES.length - 1, n)));
+
+  useTileWidget(
+    { title: SLIDES[i].title, body: SLIDES[i].body, index: i + 1, total: SLIDES.length },
+    { next: () => go((i + 1) % SLIDES.length) },
+  );
 
   return (
     <AppFrame

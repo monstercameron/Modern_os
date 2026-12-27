@@ -23,7 +23,8 @@ export function TileDragOverlay() {
   const motion = useMotion();
 
   if (drag?.phase !== 'drag') return null;
-  const win = windows.find((w) => w.id === drag.id);
+  // Something being placed from the start screen may have no window yet.
+  const win = drag.win ?? windows.find((w) => w.id === drag.id);
   if (!win) return null;
 
   const Icon = typeof win.icon === 'string' ? null : win.icon;
@@ -54,6 +55,16 @@ export function TileDragOverlay() {
         </div>
       )}
 
+      {drag.strip && (
+        <div
+          className={zoneClass}
+          style={{ ...zone, ...box(drag.strip), opacity: drag.stripOn ? 1 : 0.6 }}
+          data-drop-ring
+        >
+          <span className="text-[12px] font-medium text-center px-2">Send to ring</span>
+        </div>
+      )}
+
       {drag.onto && (
         <div className={zoneClass} style={{ ...zone, ...box(drag.onto) }} data-drop-stack>
           <span
@@ -66,12 +77,13 @@ export function TileDragOverlay() {
             }}
           >
             <Layers size={16} />
-            Stack here
+            {drag.label ?? 'Stack here'}
           </span>
         </div>
       )}
 
-      <div
+      {/* A tile being placed is its own chip (PlaceOverlay.jsx). */}
+      {!drag.ghost && <div
         className="fixed flex items-center gap-2 px-2.5 py-1.5 border text-[12px] font-medium whitespace-nowrap pointer-events-none select-none"
         data-drag-chip
         style={{
@@ -88,7 +100,8 @@ export function TileDragOverlay() {
       >
         {Icon && <Icon size={14} />}
         {win.t}
-      </div>
+        {drag.note && <span style={{ color: 'var(--theme-text-muted)' }}>{drag.note}</span>}
+      </div>}
     </div>
   );
 }

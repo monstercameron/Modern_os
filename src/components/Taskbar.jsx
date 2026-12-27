@@ -13,8 +13,7 @@ import {
   Bot,
   WifiOff,
   Bluetooth,
-  BellOff,
-  Layers2
+  BellOff
 } from 'lucide-react';
 import { closeAgentOverlay, toggleAgentOverlay, useAgentOverlayOpen } from '../features/agent/overlayStore.js';
 import { TB, SN, clampX } from '../utils/constants.js';
@@ -29,9 +28,14 @@ import { useContextMenu } from '../hooks/useContextMenu.js';
 import { CONTEXT_TYPES, MENU_ACTIONS } from '../utils/contextMenuStateMachine.js';
 import eventBus, { TOPICS } from '../utils/eventBus.js';
 import { focusablesIn } from '../utils/focus.js';
-import { useKernel, dispatch, actions, select } from '../kernel/index.js';
+import { store, useKernel, dispatch, actions, select } from '../kernel/index.js';
 import { arrangeWindows } from '../features/wm/arrange.js';
-import { APPS } from '../config/apps.js';
+import { FocusViewButton } from '../features/wm/FocusViewButton.jsx';
+import { SaveLayoutButton } from '../features/layouts/SaveLayoutButton.jsx';
+import { askSave, hasSomethingToSave } from '../features/layouts/layoutCommands.js';
+import { LayerTrail } from '../features/snapshots/LayerTrail.jsx';
+import { askAdd, layerMenu } from '../features/snapshots/snapshotCommands.js';
+import { WindowStrip, AppGlyph } from './WindowStrip.jsx';
 
 // Fixed: showQuickSettings error - using showNotificationCenter instead
 // Refactored: Now uses event bus for window control communication
@@ -120,7 +124,8 @@ const TaskbarPreview = memo(function TaskbarPreview({ win, activeId, cx, onClose
         >
           <div className="h-[150px] grid place-items-center" style={{ backgroundColor: 'var(--theme-background)', color: 'var(--theme-text-muted)' }}>
             <div className="text-xs text-center px-3">
-              <WindowIcon appId={win.appId} title={win.t} />
+              <AppGlyph appId={win.appId} title={win.t} size={14} />
+              <span className="sr-only">{win.t}</span>
               <div className="mt-2">{win.m ? 'Hidden — click to restore' : win.behindTiles ? 'Behind the tiles — click to bring it forward' : 'Click to switch to it'}</div>
             </div>
           </div>
@@ -130,18 +135,6 @@ const TaskbarPreview = memo(function TaskbarPreview({ win, activeId, cx, onClose
     </div>
   );
 });
-
-/** A window button's face when labels are turned off. */
-function WindowIcon({ appId, title }) {
-  const Icon = APPS.find((a) => a.id === appId)?.icon;
-  if (!Icon) return title;
-  return (
-    <>
-      <Icon size={14} aria-hidden="true" />
-      <span className="sr-only">{title}</span>
-    </>
-  );
-}
 
 /**
  * Top taskbar with window buttons, system tray, and clock
@@ -184,7 +177,8 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
   const onBarKeyDown = useCallback((e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-    const items = focusablesIn(e.currentTarget);
+    // The window list's scroll arrows are for pointers; step over them.
+    const items = focusablesIn(e.currentTarget).filter((el) => !el.hasAttribute('data-strip-scroll'));
     const at = items.indexOf(document.activeElement);
     if (at < 0) return;
     e.preventDefault();
@@ -229,6 +223,12 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
       case MENU_ACTIONS.CASCADE_WINDOWS:
         arrangeWindows('cascade');
         break;
+      case MENU_ACTIONS.SAVE_LAYOUT:
+        askSave();
+        break;
+      case MENU_ACTIONS.ADD_SNAPSHOT:
+        askAdd();
+        break;
       default:
         break;
     }
@@ -253,6 +253,12 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
         break;
       case MENU_ACTIONS.CLOSE:
         eventBus.publish(TOPICS.TASKBAR_WINDOW_ACTION, { winId: metadata.winId, action: 'close' });
+        break;
+      case MENU_ACTIONS.SAVE_LAYOUT:
+        askSave();
+        break;
+      case MENU_ACTIONS.MOVE_LAYER:
+        item.run?.();
         break;
       default:
         break;
@@ -297,6 +303,8 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
       isMinimized: win?.m || false,
       isMaximized: win?.sn === SN.FULL || false,
       isFloating: !!win?.floating,
+      canSaveLayout: hasSomethingToSave(store.getState()),
+      layerMenu: layerMenu(store.getState(), winId),
     });
   }, [windows, handleTaskbarItemContextMenu]);
 
@@ -316,6 +324,12 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
   const handlePreviewMouseLeave = useCallback(() => {
     if (previewTimer.current) clearTimeout(previewTimer.current);
     previewTimer.current = setTimeout(() => setPreview({ id: null, cx: 0 }), 200);
+  }, []);
+
+  // A preview belongs over its button, which scrolling takes away.
+  const closePreview = useCallback(() => {
+    clearTimeout(previewTimer.current);
+    setPreview(p => (p.id ? { id: null, cx: 0 } : p));
   }, []);
 
   const previewWin = windows.find(w => w.id === preview.id);
@@ -361,15 +375,16 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
   return (
     <>
       {/* Taskbar */}
+      {/* The two ends keep their size; the window list takes what is between. */}
       <nav
         aria-label="Taskbar"
         data-taskbar
-        className="absolute top-0 left-0 right-0 z-[1500] h-10 px-3 flex items-center justify-between border-b" 
+        className="absolute top-0 left-0 right-0 z-[1500] h-10 px-3 max-sm:px-1 flex items-center gap-2 max-sm:gap-1 border-b" 
         style={{ backgroundColor: 'var(--theme-chrome-bg)', borderColor: 'var(--theme-chrome-border)', color: 'var(--theme-text)' }}
-        onContextMenu={(e) => handleTaskbarContextMenu(e)}
+        onContextMenu={(e) => handleTaskbarContextMenu(e, { canSaveLayout: hasSomethingToSave(store.getState()) })}
         onKeyDown={onBarKeyDown}
       >
-        <div className="flex items-center gap-1 ml-2">
+        <div className="flex shrink-0 items-center gap-1 ml-2 max-sm:ml-0 max-sm:gap-0.5" data-taskbar-start>
           <button
             type="button"
             onClick={() => {
@@ -380,7 +395,7 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
             aria-pressed={launcherOpen}
             data-start-button
             title={launcherOpen ? 'Close the start screen' : 'Open the start screen'}
-            className="w-6 h-6 mr-1 grid place-items-center border cursor-pointer transition-colors"
+            className="w-6 h-6 shrink-0 mr-1 max-sm:mr-0 grid place-items-center border cursor-pointer transition-colors"
             style={{
               color: launcherOpen ? 'var(--theme-accent-text)' : 'var(--theme-text)',
               backgroundColor: launcherOpen ? 'var(--theme-accent)' : 'transparent',
@@ -391,29 +406,25 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
             <LayoutGrid size={14} />
           </button>
           <WorkspaceSwitcher />
-          {windows.map(w => (
-            <button
-              key={w.id}
-              onClick={() => handleWindowClick(w.id, w.m, w.id === activeId)}
-              onContextMenu={(e) => handleTaskbarItemContextMenuWithMetadata(e, w.id)}
-              onMouseEnter={(e) => handleMouseEnter(e, w.id)}
-              onMouseLeave={handleMouseLeave}
-              className={`wc-pill relative px-3 py-1.5 text-xs font-medium cursor-pointer transition-all duration-200 ${w.behindTiles ? 'flex items-center gap-1.5' : ''}`}
-              data-state={w.m ? 'minimized' : w.id === activeId ? 'active' : 'inactive'}
-              data-behind={w.behindTiles ? 'true' : undefined}
-              data-taskbar-window={w.id}
-              aria-current={!w.m && w.id === activeId ? 'true' : undefined}
-              aria-label={w.m ? `${w.t}, hidden` : w.behindTiles ? `${w.t}, behind the tiles` : undefined}
-              title={w.m ? "Minimized - Click to restore" : w.behindTiles ? "Floating behind the tiles - Click to bring it forward" : w.id === activeId ? "Active window - Click to minimize" : "Inactive window - Click to activate"}
-            >
-              {settings.layout.showLabels ? w.t : <WindowIcon appId={w.appId} title={w.t} />}
-              {/* Still open, only out of sight. */}
-              {w.behindTiles && <Layers2 size={12} aria-hidden="true" data-behind-mark />}
-            </button>
-          ))}
+          <LayerTrail />
+          <FocusViewButton available={windows.some((w) => !w.floating && !w.m)} />
+          <SaveLayoutButton />
+          {/* The hidden-windows chip sits here in the focus view (HiddenWindows.jsx). */}
+          <span className="contents" data-hidden-slot />
         </div>
-        
-        <div className="flex items-center gap-2">
+
+        <WindowStrip
+          windows={windows}
+          activeId={activeId}
+          showLabels={settings.layout.showLabels}
+          onPress={handleWindowClick}
+          onContextMenu={handleTaskbarItemContextMenuWithMetadata}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+          onScrolled={closePreview}
+        />
+
+        <div className="flex shrink-0 items-center gap-2 max-sm:gap-0.5" data-taskbar-end>
         <WindowControlButton
           label="Agent overlay"
           data-agent-toggle
@@ -423,6 +434,7 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
           // wherever the user was typing.
           onMouseDown={(e) => e.preventDefault()}
           onClick={handleAgentClick}
+          className="max-sm:w-6 max-sm:h-6"
         >
           <Bot size={16}/>
         </WindowControlButton>
@@ -432,7 +444,7 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
           aria-haspopup="dialog"
           aria-expanded={showThemePicker}
           onClick={handleThemeClick}
-          className="relative"
+          className="relative max-sm:w-6 max-sm:h-6"
         >
           <Palette size={16}/>
           <span
@@ -447,36 +459,36 @@ export const Taskbar = memo(function Taskbar({ windows, activeId, clock }) {
         <button
           type="button"
           onClick={handleSystemTrayClick}
-          className="wc-btn flex items-center gap-3 px-2 py-1 cursor-pointer"
+          className="wc-btn flex items-center gap-3 px-2 py-1 max-sm:gap-0 max-sm:px-1 cursor-pointer"
           title="Quick Settings"
           aria-haspopup="dialog"
           aria-expanded={showNotificationCenter}
           aria-label={`Quick settings and notifications: Wi-Fi ${settings.system.wifi ? 'on' : 'off'}, volume ${settings.system.volume}%${settings.system.bluetooth ? ', Bluetooth on' : ''}${settings.notifications.doNotDisturb ? ', do not disturb' : ''}, battery 87%, ${clock}`}
         >
           <div 
-            className="relative"
+            className="relative max-sm:hidden"
             onMouseEnter={() => setHoveredIcon('wifi')}
             onMouseLeave={() => setHoveredIcon(null)}
           >
             {settings.system.wifi ? <Wifi size={18}/> : <WifiOff size={18} className="opacity-60" data-tray="wifi-off"/>}
           </div>
-          {settings.system.bluetooth && <Bluetooth size={16} data-tray="bluetooth"/>}
-          {settings.notifications.doNotDisturb && <BellOff size={16} data-tray="dnd"/>}
+          {settings.system.bluetooth && <Bluetooth size={16} className="max-sm:hidden" data-tray="bluetooth"/>}
+          {settings.notifications.doNotDisturb && <BellOff size={16} className="max-sm:hidden" data-tray="dnd"/>}
           <div 
-            className="relative"
+            className="relative max-sm:hidden"
             onMouseEnter={() => setHoveredIcon('volume')}
             onMouseLeave={() => setHoveredIcon(null)}
           >
             <Volume2 size={18} className={settings.system.volume === 0 ? 'opacity-40' : ''}/>
           </div>
           <div 
-            className="relative"
+            className="relative max-sm:hidden"
             onMouseEnter={() => setHoveredIcon('battery')}
             onMouseLeave={() => setHoveredIcon(null)}
           >
             <Battery size={18}/>
           </div>
-          <div className="text-sm tabular-nums" style={{ color: 'var(--theme-text)' }}>{clock}</div>
+          <div className="text-sm max-sm:text-xs tabular-nums whitespace-nowrap" style={{ color: 'var(--theme-text)' }}>{clock}</div>
         </button>
         </div>
       </nav>

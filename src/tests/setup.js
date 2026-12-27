@@ -106,7 +106,12 @@ if (inDom) {
 if (inDom) {
   const { resetExampleData } = await import('../features/apps/exampleData.js');
   await import('../features/apps/playback.js');
-  afterEach(() => resetExampleData());
+  // The saved session likewise: nothing held, stored or still waiting to save.
+  const { resetSession } = await import('../features/session/session.js');
+  afterEach(() => {
+    resetSession();
+    resetExampleData();
+  });
 }
 
 /** Fail a test if the component logged a React error or warning. */

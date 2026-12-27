@@ -45,6 +45,27 @@ const MediaControls = () => {
   };
   const handleMuteToggle = () => setOption(channel, 'muted', !isMuted);
 
+  const setLevel = (level) => {
+    updateSetting('system.volume', Math.round(level * 100));
+    setOption(channel, 'muted', false);
+  };
+
+  /** Arrows step a slider, Home and End jump to its ends. */
+  const onSliderKey = (value, max, step, set) => (e) => {
+    const next = {
+      ArrowLeft: value - step,
+      ArrowDown: value - step,
+      ArrowRight: value + step,
+      ArrowUp: value + step,
+      Home: 0,
+      End: max,
+    }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    e.stopPropagation();
+    set(Math.max(0, Math.min(max, next)));
+  };
+
   /*
    * Nothing playing means nothing to show. This used to render a bordered box
    * with 'No media playing' and eight units of padding, which cost the
@@ -98,7 +119,7 @@ const MediaControls = () => {
           aria-valuemax={Math.round(track.duration)}
           aria-valuenow={Math.round(currentTime)}
           aria-valuetext={`${formatTime(currentTime)} of ${formatTime(track.duration)}`}
-          onKeyDown={onSliderKey(currentTime, track.duration, 5, seek)}
+          onKeyDown={onSliderKey(currentTime, track.duration, 5, (seconds) => seek(channel, seconds))}
           onClick={handleProgressChange}
         >
           <motion.div

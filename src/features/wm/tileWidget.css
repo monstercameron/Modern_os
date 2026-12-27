@@ -1,0 +1,372 @@
+/*
+ * The widget over a focus view miniature (FocusTile.jsx). The window is scaled
+ * down as a whole, so the face is laid out at its on-screen size and scaled
+ * back up by the same amount: every length below is a real one.
+ */
+
+.fw {
+  position: absolute;
+  top: 0;
+  left: 0;
+  /* Over the miniature's button, which still gets the pointer through it. */
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  width: calc(100% * var(--fv-scale));
+  height: calc(100% * var(--fv-scale));
+  overflow: hidden;
+  color: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  pointer-events: none;
+  transform: scale(calc(1 / var(--fv-scale)));
+  transform-origin: top left;
+  animation: fv-face-in var(--motion-fast, 160ms) ease-out var(--fv-delay, 0ms) both;
+  /* Painted through two scales it can spill a pixel into the gap. */
+  clip-path: inset(0 0.2px 0.2px 0);
+}
+/* A live tile's light from the top edge; the ring goes over everything. */
+.fw::before,
+.fw::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.fw::before {
+  background: linear-gradient(to bottom, rgb(255 255 255 / 0.12), rgb(255 255 255 / 0.02) 42%, rgb(0 0 0 / 0.1));
+}
+.fw::after {
+  z-index: 1;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25);
+}
+.fv-thumb:hover + .fw::after {
+  box-shadow: inset 0 0 0 3px var(--theme-accent);
+}
+.fv-thumb:focus-visible + .fw::after {
+  box-shadow: inset 0 0 0 3px var(--theme-focus-ring), inset 0 0 0 5px var(--theme-background);
+}
+.fw[data-screen] {
+  background: #0a0a0a;
+}
+.fw[data-screen]::before {
+  display: none;
+}
+
+.fw-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  padding: 10px 12px 0;
+  overflow: hidden;
+}
+.fw-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.fw[data-size='mini'] .fw-body {
+  gap: 1px;
+  padding: 6px 8px 0;
+}
+
+.fw-body:last-child {
+  padding-bottom: 8px;
+}
+.fw[data-size='mini'] .fw-body:last-child {
+  padding-bottom: 4px;
+}
+
+/* The widget's own buttons, in a row below what it shows. */
+.fw-foot {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px 6px 6px;
+}
+.fw[data-size='mini'] .fw-foot {
+  padding: 1px 4px 3px;
+}
+
+.fw-action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: #fff;
+  background-color: rgb(0 0 0 / 0.2);
+  border: 2px solid #fff;
+  border-radius: 999px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.fw[data-size='mini'] .fw-action {
+  width: 24px;
+  height: 24px;
+}
+.fw-action:hover,
+.fw-action:active {
+  color: #111;
+  background-color: #fff;
+}
+.fw-action:focus-visible {
+  outline: 3px solid var(--theme-focus-ring);
+  outline-offset: 1px;
+}
+
+/* ---------------------------------------------------------------- pieces */
+
+.fw-big {
+  overflow: hidden;
+  font-size: 34px;
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+  line-height: 40px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fw[data-size='large'] .fw-big {
+  font-size: 46px;
+  line-height: 54px;
+}
+.fw[data-size='mini'] .fw-big {
+  font-size: 22px;
+  line-height: 26px;
+}
+.fw .fw-words {
+  font-size: 24px;
+  line-height: 30px;
+}
+.fw[data-size='mini'] .fw-words {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.fw-title,
+.fw-text {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+}
+.fw-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.fw-text {
+  font-size: 13px;
+  line-height: 18px;
+  white-space: pre-line;
+}
+.fw[data-size='mini'] .fw-title {
+  font-size: 12px;
+  line-height: 16px;
+}
+.fw[data-size='mini'] .fw-text {
+  font-size: 11px;
+  line-height: 15px;
+}
+.fw-tail {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.fw-tail > * {
+  flex: none;
+}
+.fw[data-size='mini'] .fw-tail {
+  font-size: 11px;
+  line-height: 15px;
+}
+.fw-sub,
+.fw-lines > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fw-sub {
+  font-size: 11px;
+  opacity: 0.9;
+}
+.fw-lines {
+  font-size: 12px;
+  line-height: 17px;
+}
+.fw-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.fw .fw-push {
+  margin-top: auto;
+  padding-bottom: 2px;
+}
+.fw-middle,
+.fw .fw-value {
+  margin: auto 0;
+}
+.fw-value {
+  text-align: right;
+}
+.fw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fw-row > *,
+.fw-grow {
+  min-width: 0;
+}
+.fw-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fw-count {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.fw-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.fw-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fw-art,
+.fw-person,
+.fw-swatch {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+.fw-art {
+  width: 48px;
+  height: 48px;
+  font-size: 22px;
+  background: rgb(255 255 255 / 0.2);
+}
+.fw-person {
+  width: 34px;
+  height: 34px;
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
+  border: 2px solid #fff;
+}
+.fw-swatch {
+  width: 28px;
+  height: 28px;
+  border: 2px solid #fff;
+}
+
+.fw-bar {
+  display: flex;
+  height: 6px;
+  margin: 2px 0 4px;
+  overflow: hidden;
+  background: rgb(0 0 0 / 0.3);
+}
+.fw-bar > span {
+  background: #fff;
+}
+.fw-space {
+  height: 14px;
+}
+.fw-levels {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 32px;
+}
+.fw-levels > span {
+  flex: 1;
+  background: #fff;
+}
+.fw-spark {
+  width: 100%;
+  height: 30px;
+}
+
+.fw-code,
+.fw-screen {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  white-space: pre;
+}
+.fw-code > * {
+  overflow: hidden;
+  line-height: 15px;
+  text-overflow: ellipsis;
+}
+.fw-code > [data-selected] {
+  background: rgb(255 255 255 / 0.22);
+}
+.fw-code span {
+  display: inline-block;
+  width: 2ch;
+  margin-right: 1ch;
+  text-align: right;
+  opacity: 0.7;
+}
+/* The shell's own green on black, the newest line at the foot. */
+.fw .fw-screen {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 0;
+  overflow: hidden;
+  color: #a7f3d0;
+  line-height: 14px;
+}
+.fw-screen > * {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fw-caret {
+  display: inline-block;
+  width: 6px;
+  height: 11px;
+  vertical-align: -1px;
+  background: #6ee7a8;
+}
+
+/* Forced colours drop backgrounds and box shadows. */
+@media (forced-colors: active) {
+  .fw {
+    color: CanvasText;
+    background: Canvas;
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .fv-thumb:is(:hover, :focus-visible) + .fw {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+  .fw-action {
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .fw-bar > span,
+  .fw-levels > span {
+    background: CanvasText;
+  }
+}

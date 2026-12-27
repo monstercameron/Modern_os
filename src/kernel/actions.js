@@ -52,6 +52,18 @@ export const ActionTypes = {
   LAYOUT_SET_PREFERENCE: 'layout/setSplitPreference',
   LAYOUT_SET_RATIO: 'layout/setSplitRatio',
 
+  // Focus view: one tile large, the others around it
+  FOCUS_VIEW_SET: 'view/focus',
+  FOCUS_VIEW_PLACE: 'view/place',
+  FOCUS_VIEW_REMOVE: 'view/remove',
+  FOCUS_VIEW_SIDE: 'view/side',
+
+  // Snapshots placed on a desktop as tiles
+  SNAPSHOT_ADD: 'snapshot/add',
+  SNAPSHOT_ENTER: 'snapshot/enter',
+  SNAPSHOT_LEAVE: 'snapshot/leave',
+  SNAPSHOT_RENAME: 'snapshot/rename',
+
   // Workspaces
   WORKSPACE_SWITCH: 'workspace/switch',
   WORKSPACE_SET_COUNT: 'workspace/setCount',
@@ -82,6 +94,8 @@ export const ActionTypes = {
  * @param {object} [options]
  * @param {boolean} [options.keepLayers] for a window about to be floated: opening
  *   it as a tile first must not drop the floating windows behind the tiles.
+ * @param {boolean} [options.keepLauncher] open behind the start screen, without
+ *   leaving it or the workspace on screen.
  */
 /*
  * Window ids are minted here, not in the reducer.
@@ -91,8 +105,9 @@ export const ActionTypes = {
  * produce a different state every time — untestable, and not a reducer. The
  * action carries the id; the reducer stays a pure function of its inputs.
  */
-export const openWindow = (app, init = {}, { keepLayers = false } = {}) => ({
-  type: ActionTypes.WINDOW_OPEN, app, init, id: uid(), ...(keepLayers && { keepLayers }),
+export const openWindow = (app, init = {}, { keepLayers = false, keepLauncher = false } = {}) => ({
+  type: ActionTypes.WINDOW_OPEN, app, init, id: uid(),
+  ...(keepLayers && { keepLayers }), ...(keepLauncher && { keepLauncher }),
 });
 
 export const closeWindow = (id) => ({ type: ActionTypes.WINDOW_CLOSE, id });
@@ -201,6 +216,67 @@ export const setSplitPreference = (preference) => ({ type: ActionTypes.LAYOUT_SE
 export const setSplitRatio = (workspace, path, ratio) => ({
   type: ActionTypes.LAYOUT_SET_RATIO, workspace, path, ratio,
 });
+
+// ---------- Focus view ----------
+
+/** Turn the current workspace's focus view on or off. */
+export const setFocusView = (on) => ({ type: ActionTypes.FOCUS_VIEW_SET, on });
+export const toggleFocusView = () => ({ type: ActionTypes.FOCUS_VIEW_SET });
+
+/**
+ * Put a tile in the middle of the focus view, on one side of another there
+ * (left|right|top|bottom), or in its place ('center'). Without a target and a
+ * side, beside the one in use.
+ */
+export const placeInFocus = (id, targetId, side) => ({
+  type: ActionTypes.FOCUS_VIEW_PLACE, id, targetId, side,
+});
+
+/** Send a middle tile back to the ring, at a seat or else the end. */
+export const sendToFocusRing = (id, seat) => ({ type: ActionTypes.FOCUS_VIEW_REMOVE, id, seat });
+
+/**
+ * Put a small tile on a side of the focus view (top|right|bottom|left), at
+ * `index` along it or else the end. `stepOnSide` moves it along the side it is
+ * on; `arrangeRing` hands the whole ring back to the automatic arrangement.
+ */
+export const putOnSide = (id, side, index) => ({
+  type: ActionTypes.FOCUS_VIEW_SIDE, id, side, index,
+});
+export const stepOnSide = (id, step) => ({ type: ActionTypes.FOCUS_VIEW_SIDE, id, step });
+export const arrangeRing = () => ({ type: ActionTypes.FOCUS_VIEW_SIDE });
+/** The whole ring along a row and a column, such as ['top', 'left']. */
+export const arrangeSides = (preset) => ({ type: ActionTypes.FOCUS_VIEW_SIDE, preset });
+
+// ---------- Snapshots (rooms.js) ----------
+
+/**
+ * Place a snapshot on a desktop as a tile: empty, or holding `contents`.
+ *
+ * The one action for putting a snapshot somewhere. To place a saved layout,
+ * features/snapshots/snapshotCommands.js's placeSnapshot() loads its contents
+ * and calls this.
+ *
+ * @param {object} app - SNAPSHOT_APP
+ * @param {string} name
+ * @param {object} [options]
+ * @param {string} [options.origin] the saved layout it is a copy of
+ * @param {number|string} [options.workspace] where, if not the desktop on screen
+ * @param {string} [options.targetId] a tiled window there, to place it by
+ * @param {'left'|'right'|'top'|'bottom'|'center'} [options.side] which side of
+ *   the target, or 'center' to stack on it
+ * @param {object} [options.contents] kernel/session.js's loadInside()
+ */
+export const addSnapshot = (app, name, { origin, workspace, targetId, side, contents } = {}) => ({
+  type: ActionTypes.SNAPSHOT_ADD,
+  app, name, origin, workspace, targetId, side, contents,
+  id: uid(),
+  room: contents?.room ?? `room-${uid()}`,
+});
+export const enterSnapshot = (id) => ({ type: ActionTypes.SNAPSHOT_ENTER, id });
+/** Up one layer, or all the way up to `to`, a place above this one. */
+export const leaveSnapshot = (to) => ({ type: ActionTypes.SNAPSHOT_LEAVE, to });
+export const renameSnapshot = (id, name) => ({ type: ActionTypes.SNAPSHOT_RENAME, id, name });
 
 // ---------- Workspaces ----------
 

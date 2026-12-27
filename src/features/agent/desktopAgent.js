@@ -14,6 +14,7 @@ import { store, dispatch, actions } from '../../kernel/index.js';
 import { APPS } from '../../config/apps.js';
 import keymap, { MOD_CHOICES } from '../../services/keymap.js';
 import eventBus from '../../utils/eventBus.js';
+import { isRoom, placeLabel } from '../../kernel/rooms.js';
 
 /** Topic an app's console listens on so the desktop can open or drive it. */
 export const APP_CONSOLE_OPEN = 'app.console.open';
@@ -31,7 +32,7 @@ const findApp = (text) => {
 };
 
 const describeWindows = (windows) => (windows.length
-  ? windows.map((w) => `${w.t} — workspace ${w.ws}${w.floating ? ', floating' : ', tiled'}${w.m ? ', minimized' : ''}`).join('\n')
+  ? windows.map((w) => `${w.t} — ${placeLabel(windows, w.ws)}${w.floating ? ', floating' : ', tiled'}${w.m ? ', minimized' : ''}`).join('\n')
   : 'Nothing is open.');
 
 /**
@@ -109,7 +110,7 @@ export async function runDesktopAgent(text, { targets } = {}) {
   if (/tile|arrange|layout/.test(q)) {
     const tiled = state.windows.filter((w) => !w.floating && !w.m && w.ws === state.workspaces.current);
     return tiled.length
-      ? `Workspace ${state.workspaces.current} is tiled:\n${tiled.map((w) => `${w.t} — ${w.b.w}x${w.b.h} at ${w.b.x},${w.b.y}`).join('\n')}`
+      ? `${isRoom(state.workspaces.current) ? 'Inside ' : 'On '}${placeLabel(state.windows, state.workspaces.current)}, tiled:\n${tiled.map((w) => `${w.t} — ${w.b.w}x${w.b.h} at ${w.b.x},${w.b.y}`).join('\n')}`
       : 'Nothing is tiled on this workspace.';
   }
 
@@ -161,7 +162,7 @@ export async function runDesktopAgent(text, { targets } = {}) {
     const { windows, workspaces } = state;
     return [
       `${windows.length} window${windows.length === 1 ? '' : 's'} across ${workspaces.count} workspaces.`,
-      `On workspace ${workspaces.current}: ${windows.filter((w) => w.ws === workspaces.current).length}.`,
+      `${isRoom(workspaces.current) ? 'In' : 'On'} ${placeLabel(windows, workspaces.current)}: ${windows.filter((w) => w.ws === workspaces.current).length}.`,
       `${windows.filter((w) => w.floating).length} floating, ${windows.filter((w) => w.m).length} minimized.`,
       `Modifier: ${modLabel()}.`,
     ].join('\n');
