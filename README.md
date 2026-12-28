@@ -4,7 +4,25 @@ A tiling desktop environment that runs in a browser tab. Windows arrange themsel
 
 **[Live demo](https://monstercameron.github.io/Modern_os/app/)** · **[Project page](https://monstercameron.github.io/Modern_os/)**
 
-![The Modern OS start screen: a wall of live tiles showing CPU load, disk usage, query rates, unread counts and download progress](docs/screenshots/desktop.png)
+<table>
+<tr>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/linux-tiled-desktop-thumb.webp" alt="Tiled desktop on Linux"></a><br><sub>Tiled desktop on Linux</sub></td>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/focus-view-thumb.webp" alt="Focus view"></a><br><sub>Focus view</sub></td>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/start-screen-thumb.webp" alt="Start screen and live tiles"></a><br><sub>Start screen and live tiles</sub></td>
+</tr>
+<tr>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/snapshot-tile-thumb.webp" alt="A desktop inside a tile"></a><br><sub>A desktop inside a tile</sub></td>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/drag-a-tiled-window-thumb.webp" alt="Drag to rearrange"></a><br><sub>Drag to rearrange</sub></td>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/firefox-terminal-files-thumb.webp" alt="Linux apps tile beside it"></a><br><sub>Linux apps tile beside it</sub></td>
+</tr>
+<tr>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/theme-light-thumb.webp" alt="Ten themes"></a><br><sub>Ten themes</sub></td>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/notifications-quick-settings-thumb.webp" alt="Notifications and quick settings"></a><br><sub>Notifications and quick settings</sub></td>
+<td width="33%"><a href="https://monstercameron.github.io/Modern_os/#gallery"><img src="docs/gallery/web-start-screen-thumb.webp" alt="In a browser tab"></a><br><sub>In a browser tab</sub></td>
+</tr>
+</table>
+
+**[See all the pictures](https://monstercameron.github.io/Modern_os/#gallery)**
 
 ## What this is
 
@@ -16,7 +34,7 @@ It is a study in building the *shell* of an operating system with web primitives
 
 Windows open into a dwindle layout: the first window owns the viewport, each new one splits the focused window along its longer axis. There are no title bars in tile mode — the layout owns the geometry, so a drag handle would be a lie, and the space goes to the app. `Ctrl+Shift+V` pops a window out into a floating one, and it grows a title bar on the way.
 
-![Three windows tiled in a BSP layout — Terminal on the left, Browser and Notes stacked on the right — none with title bars](docs/screenshots/windows.png)
+![Code, Mail, Weather and Tasks tiled in the web demo, none with title bars](docs/gallery/web-tiled-mid.webp)
 
 A floating window stays where you drop it, including part way off the sides or the bottom; the taskbar is the ceiling. If one is too far off to take hold of, right-click it or its taskbar button and pick **Center on screen**, or press `Ctrl+Shift+Alt+C`.
 
@@ -26,7 +44,7 @@ To take a window to another workspace, drag it by its grab handle onto a workspa
 
 Snapping and dragging by hand imply floating, because you cannot drag something the layout is positioning for you. The two-axis state machine that decides all of this — placement × display — lives in `src/kernel/windowState.js` and refuses transitions rather than inventing them.
 
-![The same layout with the Browser floated out over the tiled windows, carrying a title bar](docs/screenshots/floating.png)
+![A calculator floating over tiled windows, on the Linux version](docs/gallery/floating-over-tiles-mid.webp)
 
 A floating window starts in front. Move the pointer off it onto a tile, or click or keyboard-focus a tile, and the tiles come forward. It comes back when you ask for it: its taskbar entry (marked while it is behind), or `Ctrl+Shift+Alt+V` for all of them. Hovering never brings it back, and with focus-follows-mouse off hovering changes nothing.
 
@@ -36,7 +54,7 @@ A floating window starts in front. Move the pointer off it onto a tile, or click
 
 Hold `Ctrl+Shift` for a moment and the current bindings appear, read from the live keymap rather than a written-down copy, so the sheet cannot drift from what the desktop does.
 
-![The hold-to-remember cheatsheet, three columns of bindings grouped into Workspaces, Windows and Desktop](docs/screenshots/shortcuts.png)
+![The hold-to-remember cheatsheet, three columns of bindings grouped into Workspaces, Windows and Desktop](docs/gallery/web-shortcuts-mid.webp)
 
 | Chord | Does |
 |---|---|
@@ -97,13 +115,13 @@ Feeds that represent messages push their counts into the kernel's badges and pos
 
 Notifications group by app, so twelve of them read as three sources rather than a wall. Each one dismisses on its own, unread is an accent edge that survives a dense list, and the times are real and tick while the panel is open. It is a column beside your work rather than a sheet over it.
 
-![The notification panel open beside two tiled windows, notifications grouped under Messages, Email, Calendar and Downloads](docs/screenshots/notifications.png)
+![The notification panel, notifications grouped by app above quick settings](docs/gallery/notifications-quick-settings-mid.webp)
 
 ## A tile is a format, not a decoration
 
 The tile configurator treats a tile as a layout problem with a budget. Pick a span and it reports the exact geometry; the span buys a number of widget slots, and each widget spends them. A 1×1 tile has no slots and says so.
 
-![The tile configurator showing a tile's geometry, the size grid, and the widget library](docs/screenshots/tile-configurator.png)
+![The tile configurator showing a tile preview, the size grid and the widget library](docs/gallery/tile-configurator-mid.webp)
 
 ## Under the shell
 
@@ -125,7 +143,7 @@ The rule the layering enforces: **UI dispatches actions and reads selectors; it 
 
 Every app has a console on `~` that answers from that app's live state, and the desktop has one of its own on `$mod+G` — an app like any other, so the tiling engine places it beside the work it is talking about instead of over it. The console has tabs, each with its own transcript, draft and Up/Down history; once the tab strip has focus, the arrows, Home, End and Delete work it.
 
-![Four apps tiled across the workspace, each showing live values](docs/screenshots/apps.png)
+![Task Manager, Activity Monitor, Disk Utility and Database tiled, each showing live values](docs/gallery/apps-system-mid.webp)
 
 ## Getting started
 
@@ -154,7 +172,7 @@ src/
   config/       apps.js (the tile grid), manifests.js (permissions)
   hooks/        useDesktopKeymap, useMotion, useGridNavigation, useWindowManager
   utils/        eventBus, geometry, focus, spatialNav
-docs/           this project's GitHub Pages site and the published demo
+docs/           this project's GitHub Pages site, its picture gallery and the published demo
 hyprland/       the same desktop as a real Hyprland and Quickshell shell (work in progress)
 ```
 

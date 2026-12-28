@@ -1,496 +1,341 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Modern OS — a tiling desktop that runs in a browser tab</title>
-<meta name="description" content="Modern OS is a tiling desktop environment built in React: a BSP window manager, five workspaces, a keymap with scopes, and a start screen of live tiles that animate as their data changes. Open the live demo." />
-<meta property="og:title" content="Modern OS" />
-<meta property="og:description" content="A Metro-inspired desktop environment built in React. Live tiles, window manager, event bus, configurable tile format." />
-<meta property="og:image" content="https://monstercameron.github.io/Modern_os/screenshots/desktop.png" />
-<meta property="og:type" content="website" />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23141414'/%3E%3Crect x='4' y='4' width='11' height='11' fill='%230078d4'/%3E%3Crect x='17' y='4' width='11' height='11' fill='%238b5cf6'/%3E%3Crect x='4' y='17' width='24' height='11' fill='%23e3008c'/%3E%3C/svg%3E" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@200;300;500&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modern OS: a tiling desktop with live tiles</title>
+<meta name="description" content="A desktop where windows arrange themselves, live tiles show what is going on, and whole desktops can be saved and nested. Try it in your browser; a Linux version on Hyprland is in progress.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1a1a1a">
+<link rel="canonical" href="https://monstercameron.github.io/Modern_os/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://monstercameron.github.io/Modern_os/">
+<meta property="og:title" content="Modern OS: a tiling desktop with live tiles">
+<meta property="og:description" content="A desktop where windows arrange themselves, live tiles show what is going on, and whole desktops can be saved and nested. Try it in your browser; a Linux version on Hyprland is in progress.">
+<meta property="og:image" content="https://monstercameron.github.io/Modern_os/gallery/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Modern OS start screen, a wall of coloured live tiles">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2360a5fa' d='M3 3h12v12H3zM17 3h12v12H17zM3 17h12v12H3zM17 17h12v12H17z'/%3E%3C/svg%3E">
 <style>
-  /* ---- tokens: taken from the app's own theme + tile palette ---- */
-  :root{
-    --ground:#141414;
-    --tile:#1e1e1e;
-    --surface:#2d2d30;
-    --line:#3e3e42;
-    --ink:#e0e0e0;
-    --dim:#8b8b90;
+/* The desktop's own dark theme and tile colours. */
+:root{
+  --ground:#1a1a1a; --bar:#2d2d30; --surface:#232326; --line:#3e3e42;
+  --ink:#e8e8ea; --dim:#b4b4bb; --accent:#60a5fa; --on-accent:#0b1220;
+  --gap:8px; --bar-h:40px;
+  --font:"Segoe UI","Selawik",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+  --light:"Segoe UI Light","Segoe UI","Selawik",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:calc(var(--bar-h) + 16px)}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 17px/1.55 var(--font);overflow-wrap:break-word}
+a{color:var(--accent)}
+img{display:block;max-width:100%;height:auto}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+kbd{font:600 .82em/1 var(--font);background:var(--bar);border:1px solid var(--line);padding:2px 6px;white-space:nowrap}
+.wrap{max-width:1440px;margin:0 auto;padding:0 16px}
+.skip{position:absolute;left:-999px}
+.skip:focus{left:8px;top:8px;z-index:30;background:var(--accent);color:var(--on-accent);padding:8px 12px}
 
-    --azure:#60a5fa;   /* dark-mode accent  */
-    --cobalt:#0078d4;  /* light-mode accent */
-    --violet:#8b5cf6;  /* tile config tile  */
-    --indigo:#4f46e5;  /* files tile        */
-    --magenta:#e3008c; /* photos tile       */
-    --amber:#f7a600;   /* slides tile       */
+/* Taskbar: section links sit where the window buttons do. */
+.bar{position:sticky;top:0;z-index:20;height:var(--bar-h);background:var(--bar);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 8px}
+.home{display:grid;grid-template-columns:7px 7px;gap:2px;padding:8px;flex:none}
+.home i{width:7px;height:7px;background:var(--ink)}
+.bar nav{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;min-width:0}
+.bar nav a{flex:none;color:var(--ink);text-decoration:none;font-size:13px;line-height:30px;padding:0 12px;border:1px solid var(--line);background:#37373b}
+.bar nav a:hover{background:#45454a}
+.bar nav a[aria-current="true"]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.bar .repo{margin-left:auto;flex:none;font-size:13px;color:var(--ink);padding:0 8px}
 
-    --tb:40px;         /* taskbar height, same constant the app uses */
-    --gap:8px;
-    --row:96px;        /* grid row height, same as the desktop grid  */
+h1,h2,h3{font-family:var(--light);font-weight:300;line-height:1.08;margin:0;text-wrap:balance}
+h1{font-size:clamp(2.5rem,7vw,5.6rem);letter-spacing:-.025em;max-width:15ch}
+h2{font-size:clamp(1.9rem,4vw,3.2rem);letter-spacing:-.015em}
+h3{font-size:1.6rem}
+p{margin:0;max-width:68ch;text-wrap:pretty}
 
-    --display:'Archivo',system-ui,sans-serif;
-    --body:'IBM Plex Sans',system-ui,sans-serif;
-    --mono:'IBM Plex Mono',ui-monospace,monospace;
-  }
+.intro{padding:clamp(32px,7vw,88px) 0 32px;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:32px;align-items:end}
+.intro p{color:var(--dim);font-size:1.15rem}
+.actions{display:flex;flex-wrap:wrap;gap:var(--gap);margin-top:24px}
+.btn{display:inline-block;padding:12px 22px;text-decoration:none;background:var(--bar);color:var(--ink);border:2px solid var(--line);font-weight:600;font-size:1rem}
+.btn:hover{border-color:var(--ink)}
+.btn.go{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 
-  *{box-sizing:border-box}
-  html{scroll-behavior:smooth}
-  body{
-    margin:0;background:var(--ground);color:var(--ink);
-    font-family:var(--body);font-size:16px;line-height:1.6;
-    -webkit-font-smoothing:antialiased;
-  }
-  img{max-width:100%;display:block}
-  a{color:var(--azure);text-decoration:none}
-  a:hover{text-decoration:underline}
-  :focus-visible{outline:2px solid var(--azure);outline-offset:3px}
+figure{margin:0;min-width:0}
+.shot{display:block;border:1px solid var(--line);background:var(--surface);cursor:zoom-in}
+.shot:hover{border-color:var(--accent)}
+.shot img{width:100%}
+figcaption{font-size:.92rem;color:var(--dim);padding:8px 0 16px;max-width:75ch}
+.hero-shot .shot{border-color:#55555c}
 
-  .wrap{max-width:1360px;margin:0 auto;padding:0 16px}
-  .grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:var(--gap)}
+/* The start screen as a table of contents. */
+.wall{display:grid;grid-template-columns:repeat(6,1fr);grid-auto-rows:96px;gap:var(--gap);margin:var(--gap) 0 0}
+.wall a{background:var(--c);color:#fff;text-decoration:none;font-weight:600;padding:12px;display:flex;align-items:flex-end;border:2px solid transparent}
+.wall a:hover{border-color:#fff}
+.wall .wide{grid-column:span 2}
 
-  /* ---------- taskbar ---------- */
-  .taskbar{
-    position:fixed;top:0;left:0;right:0;height:var(--tb);z-index:50;
-    background:#000;border-bottom:1px solid var(--line);
-    display:flex;align-items:center;gap:20px;padding:0 16px;
-    font-family:var(--mono);font-size:12px;
-  }
-  .brand{display:flex;align-items:center;gap:8px;color:var(--ink);font-weight:500}
-  .brand .chip{width:14px;height:14px;background:var(--azure);display:block}
-  .tbnav{display:flex;gap:18px;margin-left:auto;align-items:center}
-  .tbnav a{color:var(--dim)}
-  .tbnav a:hover{color:var(--ink);text-decoration:none}
-  .clock{color:var(--dim);font-variant-numeric:tabular-nums}
-  @media(max-width:720px){ .tbnav .hide-sm{display:none} }
+section{margin-top:clamp(64px,10vw,144px)}
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 32px;align-items:end;border-top:6px solid var(--c,var(--accent));padding-top:20px;margin-bottom:24px}
+.head p{color:var(--dim)}
+.pair,.quad{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 var(--gap);align-items:start}
+.quad figcaption{padding-bottom:12px}
+.devices{display:grid;grid-template-columns:minmax(0,.462fr) minmax(0,.462fr) minmax(0,1.333fr);gap:0 var(--gap);align-items:start}
 
-  /* ---------- hero ---------- */
-  .hero{padding:calc(var(--tb) + 40px) 0 64px}
-  .hero .grid6{grid-auto-rows:var(--row)}
+.filters{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:var(--gap)}
+.filters button{font:inherit;font-size:.9rem;padding:8px 14px;background:var(--bar);color:var(--ink);border:1px solid var(--line);cursor:pointer}
+.filters button:hover{border-color:var(--ink)}
+.filters button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));gap:var(--gap)}
+.grid li[hidden]{display:none}
+.name{display:block;padding:8px 10px 10px;background:var(--bar);color:var(--ink);font-size:.86rem;line-height:1.3}
+.grid .thumb{text-decoration:none}
+.thumb{display:block;background:var(--surface);border:2px solid transparent;overflow:hidden}
+.thumb:hover{border-color:var(--accent)}
+.thumb img{display:block;width:100%;height:auto;aspect-ratio:16/10;object-fit:contain}
+.count{color:var(--dim);font-size:.9rem;margin-bottom:8px}
 
-  .tile{background:var(--tile);padding:24px;position:relative;overflow:hidden}
-  .tile--pitch{grid-column:span 4;grid-row:span 4;display:flex;flex-direction:column;justify-content:center;background:var(--cobalt)}
-  .tile--pitch h1{
-    font-family:var(--display);font-weight:200;
-    font-size:clamp(2.4rem,5.2vw,4.4rem);line-height:1.02;letter-spacing:-.03em;
-    margin:0 0 20px;color:#fff;max-width:14ch;
-  }
-  .tile--pitch p{margin:0 0 28px;max-width:52ch;color:rgba(255,255,255,.86);font-size:1.05rem}
-  .cta{display:flex;gap:var(--gap);flex-wrap:wrap}
-  .btn{
-    font-family:var(--mono);font-size:13px;letter-spacing:.02em;
-    padding:12px 20px;border:1px solid transparent;display:inline-block;
-  }
-  .btn--solid{background:#fff;color:#000}
-  .btn--solid:hover{background:var(--ink);text-decoration:none}
-  .btn--ghost{border-color:rgba(255,255,255,.5);color:#fff}
-  .btn--ghost:hover{border-color:#fff;text-decoration:none}
+.ways{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap)}
+.way{background:var(--surface);border:1px solid var(--line);padding:clamp(20px,3vw,36px)}
+.way h3{margin-bottom:12px}
+.way p+p{margin-top:12px}
+.way.web{background:#0b4f7d;border-color:#0b4f7d}
+.way.web .btn{margin-top:20px;background:#fff;border-color:#fff;color:#06314f}
 
-  .stat{grid-column:span 2;grid-row:span 1;display:flex;align-items:baseline;gap:10px;padding:18px 20px}
-  .stat b{font-family:var(--display);font-weight:300;font-size:1.9rem;line-height:1;color:#fff}
-  .stat span{font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.04em}
+footer{margin-top:96px;border-top:1px solid var(--line);padding:24px 0 48px;color:var(--dim);font-size:.9rem}
 
-  /* the one live tile — it flips faces, the way the app's tiles do */
-  .live{grid-column:span 2;grid-row:span 3;padding:0;perspective:900px;background:var(--violet)}
-  .live__label{
-    position:absolute;top:16px;left:20px;z-index:2;
-    font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;
-    color:rgba(255,255,255,.7);
-  }
-  .live__inner{position:relative;width:100%;height:100%}
-  .live__face{
-    position:absolute;inset:0;padding:20px;display:flex;flex-direction:column;justify-content:flex-end;
-    backface-visibility:hidden;transition:transform .45s cubic-bezier(.2,.8,.2,1);
-    transform-origin:center bottom;
-  }
-  .live__face h3{margin:0 0 8px;font-family:var(--mono);font-weight:500;font-size:1.05rem;color:#fff;letter-spacing:-.01em}
-  .live__face p{margin:0;font-size:.85rem;color:rgba(255,255,255,.8);line-height:1.5}
-  .live__face[data-state="out"]{transform:rotateX(-90deg)}
-  .live__face[data-state="in"]{transform:rotateX(0)}
-  .live__face[data-state="wait"]{transform:rotateX(90deg)}
+dialog{width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#0d0d0e;color:var(--ink)}
+dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+dialog::backdrop{background:#0d0d0e}
+.lb-top,.lb-bottom{display:flex;align-items:center;gap:8px;padding:8px}
+.lb-top span{margin-right:auto;color:var(--dim);font-size:.9rem;padding-left:8px}
+dialog button,dialog .full{font:inherit;font-size:.95rem;background:var(--bar);color:var(--ink);border:1px solid var(--line);padding:8px 16px;cursor:pointer;text-decoration:none;flex:none}
+dialog button:hover,dialog .full:hover{border-color:var(--ink)}
+.lb-stage{min-height:0;display:flex;align-items:center;justify-content:center;padding:0 8px;touch-action:pinch-zoom}
+.lb-stage img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}
+.lb-bottom p{flex:1;text-align:center;font-size:.95rem;margin:0 auto}
 
-  @media(max-width:900px){
-    .tile--pitch{grid-column:span 6;grid-row:span 4}
-    .live{grid-column:span 6;grid-row:span 2}
-    .stat{grid-column:span 3}
-  }
-  @media(max-width:560px){
-    .stat{grid-column:span 6}
-    .tile--pitch{padding:20px}
-  }
-
-  /* ---------- live demo ---------- */
-  .demo{position:relative;aspect-ratio:16/10;background:#000;overflow:hidden}
-  .demo img{width:100%;height:100%;object-fit:cover;object-position:center top;opacity:.35}
-  .demo iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}
-  .demo__boot{
-    position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
-    background:rgba(0,0,0,.35);border:0;cursor:pointer;color:#fff;font-family:var(--mono);width:100%;
-  }
-  .demo__boot b{
-    font-family:var(--mono);font-weight:500;font-size:14px;letter-spacing:.02em;
-    background:#fff;color:#000;padding:14px 26px;
-  }
-  .demo__boot span{font-size:11px;letter-spacing:.06em;color:rgba(255,255,255,.8);background:rgba(0,0,0,.72);padding:6px 12px}
-  .demo__boot:hover b{background:var(--azure)}
-  .demo__note{
-    display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-top:var(--gap);
-    font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.04em;
-  }
-  @media(max-width:720px){ .demo{aspect-ratio:4/5} }
-
-  /* ---------- sections ---------- */
-  .section{padding:64px 0;border-top:1px solid var(--line)}
-  .eyebrow{
-    font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;
-    color:var(--dim);margin:0 0 12px;display:flex;align-items:center;gap:10px;
-  }
-  .eyebrow::before{content:"";width:10px;height:10px;background:var(--key,var(--azure));flex:none}
-  .section h2{
-    font-family:var(--display);font-weight:200;font-size:clamp(1.9rem,3.6vw,3rem);
-    line-height:1.08;letter-spacing:-.02em;margin:0 0 16px;max-width:18ch;
-  }
-  .lede{max-width:62ch;color:var(--dim);margin:0 0 32px;font-size:1.05rem}
-  .lede strong{color:var(--ink);font-weight:500}
-
-  /* every screenshot is presented in a window frame, like the app draws them */
-  .frame{border:1px solid var(--key,var(--azure));background:#000}
-  .frame__bar{
-    display:flex;align-items:center;gap:10px;padding:8px 12px;
-    background:var(--key,var(--azure));color:#04060b;
-    font-family:var(--mono);font-size:11px;letter-spacing:.04em;
-  }
-  .frame__bar span{margin-left:auto;opacity:.7}
-
-  .specs{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:var(--gap);margin-top:var(--gap)}
-  .spec{background:var(--tile);padding:16px 18px}
-  .spec dt{font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.04em;margin:0 0 6px}
-  .spec dd{margin:0;font-size:.95rem}
-
-  /* services */
-  .services{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--gap)}
-  @media(max-width:900px){ .services{grid-template-columns:repeat(2,1fr)} }
-  @media(max-width:560px){ .services{grid-template-columns:1fr} }
-  .svc{background:var(--tile);padding:20px;border-left:3px solid var(--key,var(--azure))}
-  .svc h3{margin:0 0 6px;font-size:1rem;font-weight:500}
-  .svc code{font-family:var(--mono);font-size:11px;color:var(--dim);display:block;margin-bottom:10px}
-  .svc p{margin:0;font-size:.9rem;color:var(--dim)}
-
-  /* status */
-  .status{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:var(--gap)}
-  .status div{background:var(--tile);padding:20px;border-top:3px solid var(--key)}
-  .status h3{margin:0 0 10px;font-family:var(--mono);font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
-  .status ul{margin:0;padding-left:18px;font-size:.92rem}
-  .status li{margin-bottom:6px}
-
-  pre{
-    background:#000;border:1px solid var(--line);padding:20px;overflow-x:auto;
-    font-family:var(--mono);font-size:13px;line-height:1.8;color:var(--ink);margin:0;
-  }
-  pre .c{color:var(--dim)}
-
-  footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--dim);font-size:.9rem}
-  footer .grid-f{display:flex;gap:24px;flex-wrap:wrap;align-items:center}
-
-  @media(prefers-reduced-motion:reduce){
-    html{scroll-behavior:auto}
-    *{transition:none!important;animation:none!important}
-  }
+@media (max-width:800px){
+  body{font-size:16px}
+  .bar .repo{display:none}
+  .intro,.head,.pair,.quad,.ways{grid-template-columns:minmax(0,1fr)}
+  .intro{gap:16px}
+  .wall{grid-template-columns:repeat(2,1fr);grid-auto-rows:64px}
+  .wall .wide{grid-column:span 1}
+  .wall a:last-child{grid-column:span 2}
+  .devices{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .devices figure:last-child{grid-column:span 2}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+  .lb-bottom{flex-wrap:wrap}
+  .lb-bottom p{order:-1;flex-basis:100%}
+  .lb-bottom button{flex:1}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
 </head>
 <body>
-
-<div class="taskbar">
-  <span class="brand"><span class="chip"></span> Modern OS</span>
-  <nav class="tbnav">
-    <a href="#demo">Demo</a>
-    <a href="#desktop" class="hide-sm">Desktop</a>
-    <a href="#tiles" class="hide-sm">Tiles</a>
-    <a href="#windows" class="hide-sm">Windows</a>
-    <a href="#keyboard" class="hide-sm">Keyboard</a>
-    <a href="#shell">Under the shell</a>
-    <a href="https://github.com/monstercameron/Modern_os">GitHub</a>
-    <span class="clock" id="clock">--:--</span>
-  </nav>
+<a class="skip" href="#main">Skip to content</a>
+<div class="bar">
+  <a class="home" href="#top" aria-label="Top of page"><i></i><i></i><i></i><i></i></a>
+  <nav aria-label="Sections"><a href="#tiling">Tiling</a><a href="#focus">Focus</a><a href="#start">Start</a><a href="#layouts">Layouts</a><a href="#themes">Themes</a><a href="#linux">Linux</a><a href="#gallery">Gallery</a><a href="#try">Try it</a></nav>
+  <a class="repo" href="https://github.com/monstercameron/Modern_os">GitHub</a>
 </div>
 
-<header class="hero">
-  <div class="wrap grid6">
-    <div class="tile tile--pitch">
-      <h1>A tiling desktop that runs in a browser tab.</h1>
-      <p>Windows arrange themselves into a BSP layout, five workspaces sit behind <code>Ctrl+Shift+1..5</code>, and the start screen is a wall of live tiles that update while you look at them — all on a headless kernel with a pure reducer and a scoped keymap.</p>
-      <div class="cta">
-        <a class="btn btn--solid" href="app/">Open the demo</a>
-        <a class="btn btn--ghost" href="https://github.com/monstercameron/Modern_os">Read the source</a>
-      </div>
+<main id="main" class="wrap">
+  <div class="intro" id="top">
+    <div>
+      <h1>A desktop that arranges itself</h1>
     </div>
-
-    <div class="tile live" aria-label="What the event bus carries">
-      <span class="live__label">event bus</span>
-      <div class="live__inner" id="live">
-        <div class="live__face" data-state="in">
-          <h3>window.tile</h3>
-          <p>A new window splits the focused one along its longer axis. No title bars — the layout owns the geometry.</p>
-        </div>
-        <div class="live__face" data-state="wait">
-          <h3>tile.feed</h3>
-          <p>Nineteen live feeds, one scheduler, at most two updates a tick — so the board reads as things happening, not a wave.</p>
-        </div>
-        <div class="live__face" data-state="wait">
-          <h3>notification.new</h3>
-          <p>A feed posts once: the tile, its taskbar badge and the notification panel all read the same count.</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="tile stat"><b>36</b><span>apps, all with real content</span></div>
-    <div class="tile stat"><b>19</b><span>live tile feeds</span></div>
-    <div class="tile stat"><b>5</b><span>workspaces on $mod+1..5</span></div>
-    <div class="tile stat"><b>5</b><span>tile animations</span></div>
-  </div>
-</header>
-
-<main>
-
-<section class="section" id="demo" style="--key:var(--azure)">
-  <div class="wrap">
-    <p class="eyebrow">Live</p>
-    <h2>Boot it here.</h2>
-    <p class="lede">The real thing, running in the page. Click a tile to open an app, press <code>Ctrl+Shift+←→</code> to move focus between tiled windows, hold <code>Ctrl+Shift</code> to see every binding, or open the notification panel from the taskbar status cluster. <strong>Nothing is recorded and nothing is saved to a server</strong> — it is all running in your browser.</p>
-    <div class="frame">
-      <div class="frame__bar">modern os <span id="demo-state">not started</span></div>
-      <div class="demo" id="demo-stage">
-        <img src="screenshots/desktop.png" alt="" width="1920" height="1200" />
-        <button class="demo__boot" id="demo-boot" type="button">
-          <b>Boot the desktop</b>
-          <span>loads the app in this page</span>
-        </button>
-      </div>
-    </div>
-    <p class="demo__note">
-      <span>best on a wide screen</span>
-      <a href="app/" target="_blank" rel="noopener">open full screen ↗</a>
-    </p>
-  </div>
-</section>
-
-<section class="section" id="desktop" style="--key:var(--azure)">
-  <div class="wrap">
-    <p class="eyebrow">app.launch</p>
-    <h2>Tiles are alive.</h2>
-    <p class="lede">There are no icons. Every app is a colored tile carrying its own state — CPU load, disk usage, query rate, unread count, download progress — and it animates when that changes. Updates speak a small vocabulary: <strong>flip</strong> when something is replaced, <strong>slide</strong> for the next item in a sequence, <strong>roll</strong> for a number that should count rather than cut, and an <strong>attention ring</strong> for the few that genuinely want you. The board fills downward and grows to the right; type to filter it.</p>
-    <div class="frame">
-      <div class="frame__bar">start screen <span>1600 × 1000</span></div>
-      <img src="screenshots/desktop.png" alt="Start screen of live tiles showing CPU load, disk usage, query rates, unread counts and download progress" width="1600" height="1000" loading="lazy" />
-    </div>
-  </div>
-</section>
-
-<section class="section" id="tiles" style="--key:var(--violet)">
-  <div class="wrap">
-    <p class="eyebrow">tile.longPress</p>
-    <h2>A tile is a format, not a decoration.</h2>
-    <p class="lede">The tile configurator treats a tile as a layout problem with a budget. Pick a span and it reports the exact geometry; the span buys a number of widget slots, and each widget spends them. <strong>A 1×1 tile has no slots and says so.</strong> Clocks, progress bars, a media player and a task list are all fitted against the same accounting.</p>
-    <div class="frame">
-      <div class="frame__bar">tile configurator <span>4×2 span · media player</span></div>
-      <img src="screenshots/tile-configurator.png" alt="The tile configurator showing a 4 by 2 tile preview with a media player widget, a size grid, and the widget library" width="1920" height="1200" loading="lazy" />
-    </div>
-    <dl class="specs">
-      <div class="spec"><dt>grid</dt><dd>6 flexible columns, 96px rows</dd></div>
-      <div class="spec"><dt>1×1 tile</dt><dd>193 × 96px, 169 × 72 content</dd></div>
-      <div class="spec"><dt>4×2 tile</dt><dd>797 × 200px, 8 widget slots</dd></div>
-      <div class="spec"><dt>padding</dt><dd>12px, all four sides</dd></div>
-    </dl>
-  </div>
-</section>
-
-<section class="section" id="windows" style="--key:var(--indigo)">
-  <div class="wrap">
-    <p class="eyebrow">window.tile</p>
-    <h2>Tiling by default, floating when you say so.</h2>
-    <p class="lede">The first window owns the viewport; each new one splits the focused window along its longer axis. <strong>There are no title bars in tile mode</strong> — the layout owns the geometry, so a drag handle would be a lie and the space goes to the app. The tiling engine is a pure function from a workspace's window list to rectangles, called inside the reducer.</p>
-    <div class="frame">
-      <div class="frame__bar">workspace 1 <span>3 windows · dwindle</span></div>
-      <img src="screenshots/windows.png" alt="Three windows tiled in a BSP layout: Terminal on the left, Browser and Notes stacked on the right, none with title bars" width="1600" height="1000" loading="lazy" />
-    </div>
-    <p class="lede" style="margin-top:1.5rem">Snapping or dragging by hand implies floating, because you cannot drag something the layout is positioning for you. <code>Ctrl+Shift+V</code> pops a window out, and it grows a title bar on the way.</p>
-    <div class="frame">
-      <div class="frame__bar">placement <span>tiled × floating</span></div>
-      <img src="screenshots/floating.png" alt="The same layout with the Browser floated out above the tiled windows, carrying a title bar" width="1600" height="1000" loading="lazy" />
-    </div>
-  </div>
-</section>
-
-<section class="section" style="--key:var(--magenta)">
-  <div class="wrap">
-    <p class="eyebrow">notification.new</p>
-    <h2>A panel, not a takeover.</h2>
-    <p class="lede">Notifications group by app, so twelve of them read as three sources rather than a wall. Each one dismisses on its own, unread is an accent edge that survives a dense list, and the times are real and tick while the panel is open. <strong>It is a column beside your work, not a sheet over it</strong> — on a tiling desktop, the thing it would cover is the layout you were reading.</p>
-    <div class="frame">
-      <div class="frame__bar">notification panel <span>grouped · dismissable</span></div>
-      <img src="screenshots/notifications.png" alt="The notification panel open beside two tiled windows, with notifications grouped under Messages, Email, Calendar and Downloads" width="1600" height="1000" loading="lazy" />
-    </div>
-  </div>
-</section>
-
-<section class="section" id="keyboard" style="--key:var(--cobalt)">
-  <div class="wrap">
-    <p class="eyebrow">keymap</p>
-    <h2>The keyboard is the interface.</h2>
-    <p class="lede"><code>$mod</code> is <code>Ctrl+Shift</code>, because Windows swallows <code>Super</code>+digit before a browser tab ever sees it. Bindings are data in one registry with a scope stack, and a dev-time audit warns when a chord resolves to something the browser or the OS takes first. <strong>Hold <code>Ctrl+Shift</code> and the current bindings appear</strong>, read from the live keymap rather than a written-down copy, so the sheet cannot drift from what the desktop does.</p>
-    <div class="frame">
-      <div class="frame__bar">hold to remember <span>read from the live keymap</span></div>
-      <img src="screenshots/shortcuts.png" alt="The hold-to-remember cheatsheet showing three columns of bindings grouped into Workspaces, Windows and Desktop" width="1600" height="1000" loading="lazy" />
-    </div>
-    <dl class="specs">
-      <div class="spec"><dt>$mod+1..5</dt><dd>switch workspace</dd></div>
-      <div class="spec"><dt>$mod+arrows</dt><dd>focus that way</dd></div>
-      <div class="spec"><dt>$mod+Alt+arrows</dt><dd>move the window</dd></div>
-      <div class="spec"><dt>$mod+S</dt><dd>resize mode</dd></div>
-    </dl>
-  </div>
-</section>
-
-<section class="section" id="shell" style="--key:var(--amber)">
-  <div class="wrap">
-    <p class="eyebrow">Under the shell</p>
-    <h2>The apps are tenants. The system is the project.</h2>
-    <p class="lede">Most of the code is not in the apps — it is in the layer they sit on. The rule the layering enforces: <strong>UI dispatches actions and reads selectors; it never mutates window state directly.</strong> That is what let the tiling engine drop in as a pure function without a single component learning it existed.</p>
-    <div class="services">
-      <div class="svc" style="--key:var(--amber)">
-        <h3>Kernel</h3><code>src/kernel/</code>
-        <p>Observable store, pure reducer, typed actions, memoised selectors — the single source of truth for every window.</p>
-      </div>
-      <div class="svc" style="--key:var(--azure)">
-        <h3>Window machine</h3><code>kernel/windowState.js</code>
-        <p>Placement (tiled/floating) × display (normal/minimized/fullscreen) as a total transition table that refuses rather than invents.</p>
-      </div>
-      <div class="svc" style="--key:var(--violet)">
-        <h3>Tiling engine</h3><code>kernel/layout/bsp.js</code>
-        <p>A binary tree per workspace. <code>tree =&gt; Map&lt;windowId, rect&gt;</code>, pure, called after anything that changes the set.</p>
-      </div>
-      <div class="svc" style="--key:var(--magenta)">
-        <h3>Keymap</h3><code>src/services/keymap.js</code>
-        <p>Chord parsing, a scope stack so a modal shadows the desktop, hold detection, and an audit for chords the browser takes first.</p>
-      </div>
-      <div class="svc" style="--key:var(--indigo)">
-        <h3>Theme + motion</h3><code>src/services/theme.js</code>
-        <p>Colour, shape, depth and motion tokens. Every animation asks permission: <code>reduced</code> drops decorative movement, <code>none</code> stops it.</p>
-      </div>
-      <div class="svc" style="--key:var(--cobalt)">
-        <h3>Tile feeds</h3><code>src/features/tiles/</code>
-        <p>Nineteen simulated sources, the animation vocabulary, and one scheduler that keeps them from all moving at once.</p>
+    <div>
+      <p>Open something and it takes its place beside what you were doing. Live tiles tell you what changed without opening anything. Whole desktops can be saved, put away and nested. It is Modern OS, in the square, flat spirit of Windows 8.</p>
+      <div class="actions">
+        <a class="btn go" href="app/">Try it in your browser</a>
+        <a class="btn" href="#gallery">See the 43 pictures</a>
       </div>
     </div>
   </div>
-</section>
+  <figure class="hero-shot"><a class="shot" data-key="desktop" href="gallery/linux-tiled-desktop.webp"><img src="gallery/linux-tiled-desktop-mid.webp" srcset="gallery/linux-tiled-desktop-mid.webp 1280w, gallery/linux-tiled-desktop.webp 2250w" sizes="(min-width: 1440px) 1408px, 100vw" width="1280" height="799" fetchpriority="high" alt="Linux desktop with six tiled windows (Notes, Files, a snapshot, Activity Monitor, Music) and a floating calculator under a flat top bar"></a></figure>
+  <div class="wall"><a href="#tiling" class="wide" style="--c:#0068a8">Tiling</a><a href="#focus" class="" style="--c:#00833a">Focus view</a><a href="#start" class="" style="--c:#7b2ff0">Live tiles</a><a href="#layouts" class="" style="--c:#c2185b">Snapshots</a><a href="#desktops" class="" style="--c:#b4530a">Desktops</a><a href="#agents" class="" style="--c:#a700b8">Agents</a><a href="#themes" class="" style="--c:#00746b">Themes</a><a href="#linux" class="wide" style="--c:#c50f1f">Linux apps</a><a href="#gallery" class="wide" style="--c:#4a5a72">All 43 pictures</a></div>
 
-<section class="section" style="--key:var(--azure)">
-  <div class="wrap">
-    <p class="eyebrow">Run it</p>
-    <h2>Clone, install, boot.</h2>
-    <p class="lede">Vite dev server on port 5173. No backend, no accounts, no build step beyond the bundler.</p>
-<pre><span class="c"># get it running locally</span>
-git clone https://github.com/monstercameron/Modern_os.git
-cd Modern_os
-npm install
-npm run dev
+  <section id="tiling" style="--c:#0068a8"><header class="head"><h2>Open an app. It already has a place.</h2><p>Each new window splits the one you were using, so nothing lands on top of your work. Drag to rearrange, or float one when you want it loose.</p></header><figure class=""><a class="shot" data-key="drag" href="gallery/drag-a-tiled-window.webp"><img src="gallery/drag-a-tiled-window-mid.webp" srcset="gallery/drag-a-tiled-window-mid.webp 1280w, gallery/drag-a-tiled-window.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="A Photos window being dragged, with a dashed outline marking its new slot among the tiles"></a><figcaption>Drag a tiled window and a dashed slot shows where it will land while the others make room.</figcaption></figure><div class="pair"><figure class=""><a class="shot" data-key="floating" href="gallery/floating-over-tiles.webp"><img src="gallery/floating-over-tiles-mid.webp" srcset="gallery/floating-over-tiles-mid.webp 1280w, gallery/floating-over-tiles.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="A calculator floating above tiled notes, snapshot, activity and photos windows"></a><figcaption>Super+V floats a window over the tiles. Click a tile and the floating ones drop behind.</figcaption></figure><figure class=""><a class="shot" data-key="snap" href="gallery/snap-picker.webp"><img src="gallery/snap-picker-mid.webp" srcset="gallery/snap-picker-mid.webp 1280w, gallery/snap-picker.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Snap picker with nine screen positions open under a floating window&#x27;s maximise button"></a><figcaption>Rest on the maximise button and pick a half, a quarter or the whole screen.</figcaption></figure></div></section>
+<section id="focus" style="--c:#00833a"><header class="head"><h2>One thing large, everything else in view</h2><p><kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> brings the window you are on to the middle. The others stay at the edges as widgets that keep updating: the clock ticks, the task count counts. Click one to swap it in.</p></header><figure class=""><a class="shot" data-key="focus" href="gallery/focus-view.webp"><img src="gallery/focus-view-mid.webp" srcset="gallery/focus-view-mid.webp 1280w, gallery/focus-view.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="A code window large in the centre, with terminal, clock and tasks on the left and browser and weather on the right shown as coloured widgets"></a><figcaption>Focus view: one window large, the rest around it as live widget faces. Super+Alt+F.</figcaption></figure><div class="pair"><figure class=""><a class="shot" data-key="focus2" href="gallery/focus-view-two-centre.webp"><img src="gallery/focus-view-two-centre-mid.webp" srcset="gallery/focus-view-two-centre-mid.webp 1280w, gallery/focus-view-two-centre.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Code and Tasks sharing the centre of focus view, with small widget windows on both sides"></a><figcaption>Two windows can share the centre of focus view.</figcaption></figure><figure class=""><a class="shot" data-key="focusmenu" href="gallery/focus-view-menu.webp"><img src="gallery/focus-view-menu-mid.webp" srcset="gallery/focus-view-menu-mid.webp 1280w, gallery/focus-view-menu.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Context menu on a small window in focus view with Add to center and Move to side"></a><figcaption>Right-click a small window to add it to the centre or move it to another side.</figcaption></figure></div></section>
+<section id="start" style="--c:#7b2ff0"><header class="head"><h2>A start screen that tells you things</h2><p><kbd>Super</kbd>+<kbd>Space</kbd> opens a wall of tiles that show what is inside each app. Size them, move them, or hold one and drop it exactly where you want it.</p></header><figure class=""><a class="shot" data-key="start" href="gallery/start-screen.webp"><img src="gallery/start-screen-mid.webp" srcset="gallery/start-screen-mid.webp 1280w, gallery/start-screen.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="Start screen filled with coloured live tiles in several sizes, with two saved layouts shown as small pictures of their windows"></a><figcaption>The start screen. Super+Space. Saved layouts come first, then live tiles. Type to filter.</figcaption></figure><div class="pair"><figure class=""><a class="shot" data-key="place" href="gallery/place-a-tile.webp"><img src="gallery/place-a-tile-mid.webp" srcset="gallery/place-a-tile-mid.webp 1280w, gallery/place-a-tile.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="A Code tile held over the desktop with a dashed slot and the label Left of Photos"></a><figcaption>Press and hold a tile and carry it to the exact spot you want the app.</figcaption></figure><figure class=""><a class="shot" data-key="stack" href="gallery/stack-windows.webp"><img src="gallery/stack-windows-mid.webp" srcset="gallery/stack-windows-mid.webp 1280w, gallery/stack-windows.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="A tile held over the Notes window with the whole window outlined and the label Stack on Notes"></a><figcaption>Drop on the middle of a window to stack the two in one place.</figcaption></figure></div><div class="pair"><figure class=""><a class="shot" data-key="tilemenu" href="gallery/tile-context-menu.webp"><img src="gallery/tile-context-menu-mid.webp" srcset="gallery/tile-context-menu-mid.webp 1280w, gallery/tile-context-menu.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Right-click menu on the Code tile listing Open, Float Window, Place in layout, Resize, Window and Configure Tile"></a><figcaption>A tile&#x27;s menu: open it, float it, place it in the layout, resize or configure it.</figcaption></figure><figure class=""><a class="shot" data-key="sizes" href="gallery/tile-sizes.webp"><img src="gallery/tile-sizes-mid.webp" srcset="gallery/tile-sizes-mid.webp 1280w, gallery/tile-sizes.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Tile menu with the Resize submenu showing Small, Wide, Large and Extra Wide"></a><figcaption>Tiles come in four sizes, and a bigger one has room to show more.</figcaption></figure></div></section>
+<section id="layouts" style="--c:#c2185b"><header class="head"><h2>Put a whole desktop away, and get it back</h2><p>Save an arrangement as a tile. Or keep it as a snapshot: a desktop inside a window, live, that you can walk into. Snapshots go inside snapshots.</p></header><figure class=""><a class="shot" data-key="snapshot" href="gallery/snapshot-tile.webp"><img src="gallery/snapshot-tile-mid.webp" srcset="gallery/snapshot-tile-mid.webp 1280w, gallery/snapshot-tile.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="A tile titled Workload B holding live mail, chat and calendar windows among other tiled apps"></a><figcaption>A snapshot is a whole desktop living in one tile, its windows still updating.</figcaption></figure><div class="pair"><figure class=""><a class="shot" data-key="inside" href="gallery/inside-a-snapshot.webp"><img src="gallery/inside-a-snapshot-mid.webp" srcset="gallery/inside-a-snapshot-mid.webp 1280w, gallery/inside-a-snapshot.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Inside the snapshot: Mail, Chat and Calendar tiled full size, with an Up button and breadcrumb in the top bar"></a><figcaption>Open it and you are inside, with a trail in the bar. Up or Super+Backspace to leave.</figcaption></figure><figure class=""><a class="shot" data-key="save" href="gallery/save-layout.webp"><img src="gallery/save-layout-mid.webp" srcset="gallery/save-layout-mid.webp 1280w, gallery/save-layout.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Save layout dialog with a small coloured diagram of the seven open windows and a name field"></a><figcaption>Save the desktop as a layout. Super+Alt+L. It becomes a tile on the start screen.</figcaption></figure></div></section>
+<section id="desktops" style="--c:#b4530a"><header class="head"><h2>Room to spread out, and a way back</h2><p>Desktops sit on the number keys. Carry a window to one by holding it over its number, hide what can wait, and hold Super when you forget a key.</p></header><figure class=""><a class="shot" data-key="keys" href="gallery/keyboard-shortcuts.webp"><img src="gallery/keyboard-shortcuts-mid.webp" srcset="gallery/keyboard-shortcuts-mid.webp 1280w, gallery/keyboard-shortcuts.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="Keyboard shortcut sheet in three columns: workspaces, windows and desktop"></a><figcaption>Every shortcut on one sheet. Hold Super, or press Super+/.</figcaption></figure><div class="pair"><figure class=""><a class="shot" data-key="carry" href="gallery/carry-to-another-desktop.webp"><img src="gallery/carry-to-another-desktop-mid.webp" srcset="gallery/carry-to-another-desktop-mid.webp 1280w, gallery/carry-to-another-desktop.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="An empty desktop 3 filled by a dashed preview of the Photos window being carried to it"></a><figcaption>Hold a window over a desktop number in the bar and take it there.</figcaption></figure><figure class=""><a class="shot" data-key="hidden" href="gallery/hidden-windows.webp"><img src="gallery/hidden-windows-mid.webp" srcset="gallery/hidden-windows-mid.webp 1280w, gallery/hidden-windows.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Hidden windows picker listing Files and Activity Monitor"></a><figcaption>Hide what you are done with for now and pick it back. Super+H, then Super+Alt+U.</figcaption></figure></div></section>
+<section id="agents" style="--c:#a700b8"><header class="head"><h2>Ask the desktop, or ask the app</h2><p><kbd>Super</kbd>+<kbd>G</kbd> asks about your windows. <kbd>Super</kbd>+<kbd>`</kbd> opens a console for the app you are in. No AI model is connected yet: the answers come from a small built-in matcher reading the real state.</p></header><figure class=""><a class="shot" data-key="agentapp" href="gallery/desktop-agent-window.webp"><img src="gallery/desktop-agent-window-mid.webp" srcset="gallery/desktop-agent-window-mid.webp 1280w, gallery/desktop-agent-window.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="An Agent window listing every open window with its desktop and state"></a><figcaption>Ask the desktop what is open. No AI model is connected: a built-in matcher answers from the real windows.</figcaption></figure><div class="pair"><figure class=""><a class="shot" data-key="console" href="gallery/app-console.webp"><img src="gallery/app-console-mid.webp" srcset="gallery/app-console-mid.webp 1280w, gallery/app-console.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Notes window with a console drawer at the bottom answering a request to summarise the note"></a><figcaption>Each app has its own console that answers from what is in that app.</figcaption></figure><figure class=""><a class="shot" data-key="notify" href="gallery/notifications-quick-settings.webp"><img src="gallery/notifications-quick-settings-mid.webp" srcset="gallery/notifications-quick-settings-mid.webp 1280w, gallery/notifications-quick-settings.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Right-hand panel with notifications grouped under Weather, Messages, Email, Calendar and Photos, then toggles and sliders"></a><figcaption>Notifications grouped by app, with quick settings underneath.</figcaption></figure></div></section>
+<section id="themes" style="--c:#00746b"><header class="head"><h2>Make it yours</h2><p>Ten presets from Obsidian to Warm Paper, any accent colour, sharp or rounded corners. Here is one desktop in four of them.</p></header><div class="quad"><figure class=""><a class="shot" data-key="light" href="gallery/theme-light.webp"><img src="gallery/theme-light-mid.webp" srcset="gallery/theme-light-mid.webp 1280w, gallery/theme-light.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Tiled desktop in the Light theme"></a><figcaption>Light.</figcaption></figure><figure class=""><a class="shot" data-key="nord" href="gallery/theme-nord.webp"><img src="gallery/theme-nord-mid.webp" srcset="gallery/theme-nord-mid.webp 1280w, gallery/theme-nord.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="The same desktop in the Nord theme, blue-grey with pale cyan accent"></a><figcaption>Nord.</figcaption></figure><figure class=""><a class="shot" data-key="paper" href="gallery/theme-warm-paper.webp"><img src="gallery/theme-warm-paper-mid.webp" srcset="gallery/theme-warm-paper-mid.webp 1280w, gallery/theme-warm-paper.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="The same desktop in the Warm Paper theme, cream with a rust accent"></a><figcaption>Warm Paper.</figcaption></figure><figure class=""><a class="shot" data-key="purple" href="gallery/theme-purple-haze.webp"><img src="gallery/theme-purple-haze-mid.webp" srcset="gallery/theme-purple-haze-mid.webp 1280w, gallery/theme-purple-haze.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="The same desktop in the Purple Haze theme, deep purple with rounded frames"></a><figcaption>Purple Haze, with rounded corners.</figcaption></figure></div></section>
+<section id="linux" style="--c:#c50f1f"><header class="head"><h2>Your Linux apps tile right beside it</h2><p>On Hyprland and Quickshell this is a real desktop: Firefox, a terminal and anything else you run get the same frames, keys and focus view. It is a work in progress (see below).</p></header><figure class=""><a class="shot" data-key="linux" href="gallery/firefox-terminal-files.webp"><img src="gallery/firefox-terminal-files-mid.webp" srcset="gallery/firefox-terminal-files-mid.webp 1280w, gallery/firefox-terminal-files.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="Firefox showing the web demo&#x27;s start screen, a terminal running btop and the Files app tiled side by side"></a><figcaption>Real Linux apps tile like everything else: Firefox (running the web demo), btop in the foot terminal, and the shell&#x27;s own Files.</figcaption></figure><div class="pair"><figure class=""><a class="shot" data-key="settings" href="gallery/theme-settings.webp"><img src="gallery/theme-settings-mid.webp" srcset="gallery/theme-settings-mid.webp 1280w, gallery/theme-settings.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Settings window on Personalization, with theme presets and accent swatches"></a><figcaption>Ten theme presets, an accent colour and every colour editable.</figcaption></figure><figure class=""><a class="shot" data-key="lock" href="gallery/lock-screen.webp"><img src="gallery/lock-screen-mid.webp" srcset="gallery/lock-screen-mid.webp 1280w, gallery/lock-screen.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Lock screen with a large clock, the date and a password field"></a><figcaption>The lock screen.</figcaption></figure></div></section>
+<section id="apps" style="--c:#4a5a72"><header class="head"><h2>Thirty-six apps to fill it</h2><p>Terminal, Files and Task Manager work on the real machine in the Linux version. Mail, chat, maps and others show sample content, so you can judge layouts with something in them.</p></header><div class="pair"><figure class=""><a class="shot" data-key="comms" href="gallery/apps-mail-chat-calendar.webp"><img src="gallery/apps-mail-chat-calendar-mid.webp" srcset="gallery/apps-mail-chat-calendar-mid.webp 1280w, gallery/apps-mail-chat-calendar.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Mail, Chat, Contacts and Calendar tiled together"></a><figcaption>Mail, Chat, Contacts and Calendar. These four show sample content.</figcaption></figure><figure class=""><a class="shot" data-key="media" href="gallery/apps-music-video-photos.webp"><img src="gallery/apps-music-video-photos-mid.webp" srcset="gallery/apps-music-video-photos-mid.webp 1280w, gallery/apps-music-video-photos.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Music, Video, Photos and Podcasts tiled together"></a><figcaption>Music, Video, Photos and Podcasts.</figcaption></figure></div><div class="pair"><figure class=""><a class="shot" data-key="system" href="gallery/apps-system.webp"><img src="gallery/apps-system-mid.webp" srcset="gallery/apps-system-mid.webp 1280w, gallery/apps-system.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Task Manager, Activity Monitor, Disk Utility and Database tiled together"></a><figcaption>Task Manager, Activity Monitor, Disk Utility and Database.</figcaption></figure><figure class=""><a class="shot" data-key="out" href="gallery/apps-maps-weather-news.webp"><img src="gallery/apps-maps-weather-news-mid.webp" srcset="gallery/apps-maps-weather-news-mid.webp 1280w, gallery/apps-maps-weather-news.webp 2250w" sizes="(min-width: 800px) 700px, 100vw" width="1280" height="799" loading="lazy" alt="Maps with a route, Weather forecast, world clocks and News tiled together"></a><figcaption>Maps, Weather, Clock and News, on sample data apart from the time.</figcaption></figure></div><figure class=""><a class="shot" data-key="make" href="gallery/apps-drawing-code-slides.webp"><img src="gallery/apps-drawing-code-slides-mid.webp" srcset="gallery/apps-drawing-code-slides-mid.webp 1280w, gallery/apps-drawing-code-slides.webp 2250w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="799" loading="lazy" alt="A drawing of a sun, mountains and water beside Code, Slides and Calculator"></a><figcaption>Drawing, Code, Slides and Calculator.</figcaption></figure></section>
+<section id="small" style="--c:#0068a8"><header class="head"><h2>In a browser tab, down to a phone</h2><p>The web demo is where the design was worked out. It needs no install, and it reshapes for touch.</p></header><div class="devices"><figure class=""><a class="shot" data-key="phonestart" href="gallery/phone-start-screen.webp"><img src="gallery/phone-start-screen-mid.webp" srcset="gallery/phone-start-screen-mid.webp 780w, gallery/phone-start-screen.webp 780w" sizes="(min-width: 800px) 600px, 100vw" width="780" height="1688" loading="lazy" alt="Phone-sized screen showing the start screen&#x27;s live tiles"></a><figcaption>On a phone the start screen pans sideways.</figcaption></figure><figure class=""><a class="shot" data-key="phonetwo" href="gallery/phone-two-windows.webp"><img src="gallery/phone-two-windows-mid.webp" srcset="gallery/phone-two-windows-mid.webp 780w, gallery/phone-two-windows.webp 780w" sizes="(min-width: 800px) 600px, 100vw" width="780" height="1688" loading="lazy" alt="Phone-sized screen with Weather above Calculator"></a><figcaption>Two apps still tile on a phone.</figcaption></figure><figure class=""><a class="shot" data-key="tablet" href="gallery/tablet-start-screen.webp"><img src="gallery/tablet-start-screen-mid.webp" srcset="gallery/tablet-start-screen-mid.webp 1280w, gallery/tablet-start-screen.webp 2048w" sizes="(min-width: 800px) 600px, 100vw" width="1280" height="960" loading="lazy" alt="Tablet-sized screen showing the start screen&#x27;s live tiles"></a><figcaption>The start screen on a tablet-sized screen.</figcaption></figure></div><figure class=""><a class="shot" data-key="webtiled" href="gallery/web-tiled.webp"><img src="gallery/web-tiled-mid.webp" srcset="gallery/web-tiled-mid.webp 1280w, gallery/web-tiled.webp 2160w" sizes="(min-width: 900px) 1400px, 100vw" width="1280" height="800" loading="lazy" alt="Web demo with Code, Mail, Weather and Tasks tiled"></a><figcaption>Code, Mail, Weather and Tasks tiled in the browser.</figcaption></figure></section>
 
-<span class="c"># rebuild this site's live demo</span>
-npm run build:pages</pre>
-  </div>
-</section>
+  <section id="gallery" style="--c:#60a5fa">
+    <header class="head"><h2>Gallery</h2><p>Every picture is a capture of the running desktop. “Super” is the Linux version; “Ctrl+Shift” is the web demo.</p></header>
+    <div class="filters" role="group" aria-label="Filter pictures by topic" hidden><button type="button" data-f="all" aria-pressed="true">All</button><button type="button" data-f="tiling" aria-pressed="false">Tiling</button><button type="button" data-f="start" aria-pressed="false">Start screen</button><button type="button" data-f="layouts" aria-pressed="false">Snapshots and layouts</button><button type="button" data-f="desktop" aria-pressed="false">Desktop</button><button type="button" data-f="agents" aria-pressed="false">Agents and alerts</button><button type="button" data-f="themes" aria-pressed="false">Themes</button><button type="button" data-f="linux" aria-pressed="false">Linux</button><button type="button" data-f="apps" aria-pressed="false">Apps</button><button type="button" data-f="web" aria-pressed="false">Web, phone, tablet</button></div>
+    <p class="count" role="status"></p>
+    <ul class="grid">
+<li data-topics="tiling linux"><a class="thumb" data-key="desktop" href="gallery/linux-tiled-desktop.webp" data-caption="Linux. A first desktop: notes, files, a snapshot, live graphs and music tiled, with a calculator floating on top." data-w="2250" data-h="1405"><img src="gallery/linux-tiled-desktop-thumb.webp" width="640" height="400" loading="lazy" alt="Linux desktop with six tiled windows (Notes, Files, a snapshot, Activity Monitor, Music) and a floating calculator under a flat top bar"><span class="name" aria-hidden="true">Tiled desktop</span></a></li>
+<li data-topics="tiling linux"><a class="thumb" data-key="drag" href="gallery/drag-a-tiled-window.webp" data-caption="Linux. Drag a tiled window and a dashed slot shows where it will land while the others make room." data-w="2250" data-h="1405"><img src="gallery/drag-a-tiled-window-thumb.webp" width="640" height="400" loading="lazy" alt="A Photos window being dragged, with a dashed outline marking its new slot among the tiles"><span class="name" aria-hidden="true">Drag to rearrange</span></a></li>
+<li data-topics="tiling linux"><a class="thumb" data-key="floating" href="gallery/floating-over-tiles.webp" data-caption="Linux. Super+V floats a window over the tiles. Click a tile and the floating ones drop behind." data-w="2250" data-h="1405"><img src="gallery/floating-over-tiles-thumb.webp" width="640" height="400" loading="lazy" alt="A calculator floating above tiled notes, snapshot, activity and photos windows"><span class="name" aria-hidden="true">Float over the tiles</span></a></li>
+<li data-topics="tiling linux"><a class="thumb" data-key="snap" href="gallery/snap-picker.webp" data-caption="Linux. Rest on the maximise button and pick a half, a quarter or the whole screen." data-w="2250" data-h="1405"><img src="gallery/snap-picker-thumb.webp" width="640" height="400" loading="lazy" alt="Snap picker with nine screen positions open under a floating window&#x27;s maximise button"><span class="name" aria-hidden="true">Snap picker</span></a></li>
+<li data-topics="tiling linux"><a class="thumb" data-key="focus" href="gallery/focus-view.webp" data-caption="Linux. Focus view: one window large, the rest around it as live widget faces. Super+Alt+F." data-w="2250" data-h="1405"><img src="gallery/focus-view-thumb.webp" width="640" height="400" loading="lazy" alt="A code window large in the centre, with terminal, clock and tasks on the left and browser and weather on the right shown as coloured widgets"><span class="name" aria-hidden="true">Focus view</span></a></li>
+<li data-topics="tiling linux"><a class="thumb" data-key="focus2" href="gallery/focus-view-two-centre.webp" data-caption="Linux. Two windows can share the centre of focus view." data-w="2250" data-h="1405"><img src="gallery/focus-view-two-centre-thumb.webp" width="640" height="400" loading="lazy" alt="Code and Tasks sharing the centre of focus view, with small widget windows on both sides"><span class="name" aria-hidden="true">Two in focus</span></a></li>
+<li data-topics="tiling linux"><a class="thumb" data-key="focusmenu" href="gallery/focus-view-menu.webp" data-caption="Linux. Right-click a small window to add it to the centre or move it to another side." data-w="2250" data-h="1405"><img src="gallery/focus-view-menu-thumb.webp" width="640" height="400" loading="lazy" alt="Context menu on a small window in focus view with Add to center and Move to side"><span class="name" aria-hidden="true">Focus view menu</span></a></li>
+<li data-topics="start linux"><a class="thumb" data-key="start" href="gallery/start-screen.webp" data-caption="Linux. The start screen. Super+Space. Saved layouts come first, then live tiles. Type to filter." data-w="2250" data-h="1405"><img src="gallery/start-screen-thumb.webp" width="640" height="400" loading="lazy" alt="Start screen filled with coloured live tiles in several sizes, with two saved layouts shown as small pictures of their windows"><span class="name" aria-hidden="true">Start screen</span></a></li>
+<li data-topics="start linux"><a class="thumb" data-key="tilemenu" href="gallery/tile-context-menu.webp" data-caption="Linux. A tile&#x27;s menu: open it, float it, place it in the layout, resize or configure it." data-w="2250" data-h="1405"><img src="gallery/tile-context-menu-thumb.webp" width="640" height="400" loading="lazy" alt="Right-click menu on the Code tile listing Open, Float Window, Place in layout, Resize, Window and Configure Tile"><span class="name" aria-hidden="true">Tile menu</span></a></li>
+<li data-topics="start linux"><a class="thumb" data-key="sizes" href="gallery/tile-sizes.webp" data-caption="Linux. Tiles come in four sizes, and a bigger one has room to show more." data-w="2250" data-h="1405"><img src="gallery/tile-sizes-thumb.webp" width="640" height="400" loading="lazy" alt="Tile menu with the Resize submenu showing Small, Wide, Large and Extra Wide"><span class="name" aria-hidden="true">Tile sizes</span></a></li>
+<li data-topics="start tiling linux"><a class="thumb" data-key="place" href="gallery/place-a-tile.webp" data-caption="Linux. Press and hold a tile and carry it to the exact spot you want the app." data-w="2250" data-h="1405"><img src="gallery/place-a-tile-thumb.webp" width="640" height="400" loading="lazy" alt="A Code tile held over the desktop with a dashed slot and the label Left of Photos"><span class="name" aria-hidden="true">Place an app exactly</span></a></li>
+<li data-topics="start tiling linux"><a class="thumb" data-key="stack" href="gallery/stack-windows.webp" data-caption="Linux. Drop on the middle of a window to stack the two in one place." data-w="2250" data-h="1405"><img src="gallery/stack-windows-thumb.webp" width="640" height="400" loading="lazy" alt="A tile held over the Notes window with the whole window outlined and the label Stack on Notes"><span class="name" aria-hidden="true">Stack windows</span></a></li>
+<li data-topics="start linux"><a class="thumb" data-key="allapps" href="gallery/all-apps.webp" data-caption="Linux. All apps, listed by letter. Press a letter to jump." data-w="2250" data-h="1405"><img src="gallery/all-apps-thumb.webp" width="640" height="400" loading="lazy" alt="Alphabetical list of apps with coloured icons and letter headings"><span class="name" aria-hidden="true">All apps, A to Z</span></a></li>
+<li data-topics="layouts linux"><a class="thumb" data-key="snapshot" href="gallery/snapshot-tile.webp" data-caption="Linux. A snapshot is a whole desktop living in one tile, its windows still updating." data-w="2250" data-h="1405"><img src="gallery/snapshot-tile-thumb.webp" width="640" height="400" loading="lazy" alt="A tile titled Workload B holding live mail, chat and calendar windows among other tiled apps"><span class="name" aria-hidden="true">A desktop in a tile</span></a></li>
+<li data-topics="layouts linux"><a class="thumb" data-key="inside" href="gallery/inside-a-snapshot.webp" data-caption="Linux. Open it and you are inside, with a trail in the bar. Up or Super+Backspace to leave." data-w="2250" data-h="1405"><img src="gallery/inside-a-snapshot-thumb.webp" width="640" height="400" loading="lazy" alt="Inside the snapshot: Mail, Chat and Calendar tiled full size, with an Up button and breadcrumb in the top bar"><span class="name" aria-hidden="true">Inside a snapshot</span></a></li>
+<li data-topics="layouts linux"><a class="thumb" data-key="save" href="gallery/save-layout.webp" data-caption="Linux. Save the desktop as a layout. Super+Alt+L. It becomes a tile on the start screen." data-w="2250" data-h="1405"><img src="gallery/save-layout-thumb.webp" width="640" height="400" loading="lazy" alt="Save layout dialog with a small coloured diagram of the seven open windows and a name field"><span class="name" aria-hidden="true">Save a layout</span></a></li>
+<li data-topics="desktop tiling linux"><a class="thumb" data-key="carry" href="gallery/carry-to-another-desktop.webp" data-caption="Linux. Hold a window over a desktop number in the bar and take it there." data-w="2250" data-h="1405"><img src="gallery/carry-to-another-desktop-thumb.webp" width="640" height="400" loading="lazy" alt="An empty desktop 3 filled by a dashed preview of the Photos window being carried to it"><span class="name" aria-hidden="true">Carry to another desktop</span></a></li>
+<li data-topics="desktop linux"><a class="thumb" data-key="hidden" href="gallery/hidden-windows.webp" data-caption="Linux. Hide what you are done with for now and pick it back. Super+H, then Super+Alt+U." data-w="2250" data-h="1405"><img src="gallery/hidden-windows-thumb.webp" width="640" height="400" loading="lazy" alt="Hidden windows picker listing Files and Activity Monitor"><span class="name" aria-hidden="true">Hidden windows</span></a></li>
+<li data-topics="desktop linux"><a class="thumb" data-key="keys" href="gallery/keyboard-shortcuts.webp" data-caption="Linux. Every shortcut on one sheet. Hold Super, or press Super+/." data-w="2250" data-h="1405"><img src="gallery/keyboard-shortcuts-thumb.webp" width="640" height="400" loading="lazy" alt="Keyboard shortcut sheet in three columns: workspaces, windows and desktop"><span class="name" aria-hidden="true">Every shortcut</span></a></li>
+<li data-topics="agents linux"><a class="thumb" data-key="notify" href="gallery/notifications-quick-settings.webp" data-caption="Linux. Notifications grouped by app, with quick settings underneath." data-w="2250" data-h="1405"><img src="gallery/notifications-quick-settings-thumb.webp" width="640" height="400" loading="lazy" alt="Right-hand panel with notifications grouped under Weather, Messages, Email, Calendar and Photos, then toggles and sliders"><span class="name" aria-hidden="true">Notifications</span></a></li>
+<li data-topics="agents linux"><a class="thumb" data-key="agentapp" href="gallery/desktop-agent-window.webp" data-caption="Linux. Ask the desktop what is open. No AI model is connected: a built-in matcher answers from the real windows." data-w="2250" data-h="1405"><img src="gallery/desktop-agent-window-thumb.webp" width="640" height="400" loading="lazy" alt="An Agent window listing every open window with its desktop and state"><span class="name" aria-hidden="true">Ask the desktop</span></a></li>
+<li data-topics="agents linux"><a class="thumb" data-key="agentover" href="gallery/desktop-agent-panel.webp" data-caption="Linux. The agent panel, with open windows to add as context. Codex and Claude Code are not connected yet." data-w="2250" data-h="1405"><img src="gallery/desktop-agent-panel-thumb.webp" width="640" height="400" loading="lazy" alt="Agent panel over the desktop, saying Codex is not connected, with a list of windows to add"><span class="name" aria-hidden="true">Agent panel</span></a></li>
+<li data-topics="agents linux"><a class="thumb" data-key="console" href="gallery/app-console.webp" data-caption="Linux. Each app has its own console that answers from what is in that app." data-w="2250" data-h="1405"><img src="gallery/app-console-thumb.webp" width="640" height="400" loading="lazy" alt="Notes window with a console drawer at the bottom answering a request to summarise the note"><span class="name" aria-hidden="true">A console in every app</span></a></li>
+<li data-topics="themes linux"><a class="thumb" data-key="settings" href="gallery/theme-settings.webp" data-caption="Linux. Ten theme presets, an accent colour and every colour editable." data-w="2250" data-h="1405"><img src="gallery/theme-settings-thumb.webp" width="640" height="400" loading="lazy" alt="Settings window on Personalization, with theme presets and accent swatches"><span class="name" aria-hidden="true">Theme settings</span></a></li>
+<li data-topics="themes linux"><a class="thumb" data-key="palette" href="gallery/theme-popover.webp" data-caption="Linux. Theme, accent and corner style are one click from the bar." data-w="2250" data-h="1405"><img src="gallery/theme-popover-thumb.webp" width="640" height="400" loading="lazy" alt="Theme and accent popover over focus view, with ten themes, accent swatches and corner choices"><span class="name" aria-hidden="true">Quick theme picker</span></a></li>
+<li data-topics="themes linux"><a class="thumb" data-key="light" href="gallery/theme-light.webp" data-caption="Linux. Light." data-w="2250" data-h="1405"><img src="gallery/theme-light-thumb.webp" width="640" height="400" loading="lazy" alt="Tiled desktop in the Light theme"><span class="name" aria-hidden="true">Light</span></a></li>
+<li data-topics="themes linux"><a class="thumb" data-key="nord" href="gallery/theme-nord.webp" data-caption="Linux. Nord." data-w="2250" data-h="1405"><img src="gallery/theme-nord-thumb.webp" width="640" height="400" loading="lazy" alt="The same desktop in the Nord theme, blue-grey with pale cyan accent"><span class="name" aria-hidden="true">Nord</span></a></li>
+<li data-topics="themes linux"><a class="thumb" data-key="paper" href="gallery/theme-warm-paper.webp" data-caption="Linux. Warm Paper." data-w="2250" data-h="1405"><img src="gallery/theme-warm-paper-thumb.webp" width="640" height="400" loading="lazy" alt="The same desktop in the Warm Paper theme, cream with a rust accent"><span class="name" aria-hidden="true">Warm Paper</span></a></li>
+<li data-topics="themes linux"><a class="thumb" data-key="purple" href="gallery/theme-purple-haze.webp" data-caption="Linux. Purple Haze, with rounded corners." data-w="2250" data-h="1405"><img src="gallery/theme-purple-haze-thumb.webp" width="640" height="400" loading="lazy" alt="The same desktop in the Purple Haze theme, deep purple with rounded frames"><span class="name" aria-hidden="true">Purple Haze</span></a></li>
+<li data-topics="linux apps"><a class="thumb" data-key="linux" href="gallery/firefox-terminal-files.webp" data-caption="Linux. Real Linux apps tile like everything else: Firefox (running the web demo), btop in the foot terminal, and the shell&#x27;s own Files." data-w="2250" data-h="1405"><img src="gallery/firefox-terminal-files-thumb.webp" width="640" height="400" loading="lazy" alt="Firefox showing the web demo&#x27;s start screen, a terminal running btop and the Files app tiled side by side"><span class="name" aria-hidden="true">Firefox and a terminal</span></a></li>
+<li data-topics="linux desktop"><a class="thumb" data-key="lock" href="gallery/lock-screen.webp" data-caption="Linux. The lock screen." data-w="2250" data-h="1405"><img src="gallery/lock-screen-thumb.webp" width="640" height="400" loading="lazy" alt="Lock screen with a large clock, the date and a password field"><span class="name" aria-hidden="true">Lock screen</span></a></li>
+<li data-topics="apps linux"><a class="thumb" data-key="comms" href="gallery/apps-mail-chat-calendar.webp" data-caption="Linux. Mail, Chat, Contacts and Calendar. These four show sample content." data-w="2250" data-h="1405"><img src="gallery/apps-mail-chat-calendar-thumb.webp" width="640" height="400" loading="lazy" alt="Mail, Chat, Contacts and Calendar tiled together"><span class="name" aria-hidden="true">Mail, Chat, Calendar</span></a></li>
+<li data-topics="apps linux"><a class="thumb" data-key="media" href="gallery/apps-music-video-photos.webp" data-caption="Linux. Music, Video, Photos and Podcasts." data-w="2250" data-h="1405"><img src="gallery/apps-music-video-photos-thumb.webp" width="640" height="400" loading="lazy" alt="Music, Video, Photos and Podcasts tiled together"><span class="name" aria-hidden="true">Music, Video, Photos</span></a></li>
+<li data-topics="apps linux"><a class="thumb" data-key="system" href="gallery/apps-system.webp" data-caption="Linux. Task Manager, Activity Monitor, Disk Utility and Database." data-w="2250" data-h="1405"><img src="gallery/apps-system-thumb.webp" width="640" height="400" loading="lazy" alt="Task Manager, Activity Monitor, Disk Utility and Database tiled together"><span class="name" aria-hidden="true">System tools</span></a></li>
+<li data-topics="apps linux"><a class="thumb" data-key="out" href="gallery/apps-maps-weather-news.webp" data-caption="Linux. Maps, Weather, Clock and News, on sample data apart from the time." data-w="2250" data-h="1405"><img src="gallery/apps-maps-weather-news-thumb.webp" width="640" height="400" loading="lazy" alt="Maps with a route, Weather forecast, world clocks and News tiled together"><span class="name" aria-hidden="true">Maps, Weather, News</span></a></li>
+<li data-topics="apps linux"><a class="thumb" data-key="make" href="gallery/apps-drawing-code-slides.webp" data-caption="Linux. Drawing, Code, Slides and Calculator." data-w="2250" data-h="1405"><img src="gallery/apps-drawing-code-slides-thumb.webp" width="640" height="400" loading="lazy" alt="A drawing of a sun, mountains and water beside Code, Slides and Calculator"><span class="name" aria-hidden="true">Drawing, Code, Slides</span></a></li>
+<li data-topics="apps start linux"><a class="thumb" data-key="tileconfig" href="gallery/tile-configurator.webp" data-caption="Linux. Tile Config: choose a tile&#x27;s size and the widgets on it." data-w="2250" data-h="1405"><img src="gallery/tile-configurator-thumb.webp" width="640" height="400" loading="lazy" alt="Tile configurator with a tile preview, a size grid and a widget library"><span class="name" aria-hidden="true">Tile configurator</span></a></li>
+<li data-topics="web start"><a class="thumb" data-key="webstart" href="gallery/web-start-screen.webp" data-caption="Web demo. The same start screen in a browser tab. Ctrl+Shift+Space." data-w="2160" data-h="1350"><img src="gallery/web-start-screen-thumb.webp" width="640" height="400" loading="lazy" alt="Web demo start screen filled with live tiles"><span class="name" aria-hidden="true">Start in the browser</span></a></li>
+<li data-topics="web tiling"><a class="thumb" data-key="webtiled" href="gallery/web-tiled.webp" data-caption="Web demo. Code, Mail, Weather and Tasks tiled in the browser." data-w="2160" data-h="1350"><img src="gallery/web-tiled-thumb.webp" width="640" height="400" loading="lazy" alt="Web demo with Code, Mail, Weather and Tasks tiled"><span class="name" aria-hidden="true">Tiled in the browser</span></a></li>
+<li data-topics="web desktop"><a class="thumb" data-key="webkeys" href="gallery/web-shortcuts.webp" data-caption="Web demo. In the browser the modifier is Ctrl+Shift." data-w="2160" data-h="1350"><img src="gallery/web-shortcuts-thumb.webp" width="640" height="400" loading="lazy" alt="Web demo shortcut sheet listing Ctrl+Shift bindings"><span class="name" aria-hidden="true">Shortcuts in the browser</span></a></li>
+<li data-topics="web start"><a class="thumb" data-key="phonestart" href="gallery/phone-start-screen.webp" data-caption="Web demo. On a phone the start screen pans sideways." data-w="780" data-h="1688"><img src="gallery/phone-start-screen-thumb.webp" width="240" height="520" loading="lazy" alt="Phone-sized screen showing the start screen&#x27;s live tiles"><span class="name" aria-hidden="true">Start on a phone</span></a></li>
+<li data-topics="web tiling"><a class="thumb" data-key="phonetwo" href="gallery/phone-two-windows.webp" data-caption="Web demo. Two apps still tile on a phone." data-w="780" data-h="1688"><img src="gallery/phone-two-windows-thumb.webp" width="240" height="520" loading="lazy" alt="Phone-sized screen with Weather above Calculator"><span class="name" aria-hidden="true">Two apps on a phone</span></a></li>
+<li data-topics="web start"><a class="thumb" data-key="tablet" href="gallery/tablet-start-screen.webp" data-caption="Web demo. The start screen on a tablet-sized screen." data-w="2048" data-h="1536"><img src="gallery/tablet-start-screen-thumb.webp" width="640" height="480" loading="lazy" alt="Tablet-sized screen showing the start screen&#x27;s live tiles"><span class="name" aria-hidden="true">Start on a tablet</span></a></li>
+    </ul>
+  </section>
 
-<section class="section" style="--key:var(--amber)">
-  <div class="wrap">
-    <p class="eyebrow">Status</p>
-    <h2>What's finished and what isn't.</h2>
-    <p class="lede">The shell is the mature half, and it is now most of the way there. The gaps that are left are named rather than hidden.</p>
-    <div class="status">
-      <div style="--key:var(--azure)">
-        <h3>Working</h3>
-        <ul>
-          <li>BSP tiling with floating opt-out</li>
-          <li>Five workspaces, keymap and cheatsheet</li>
-          <li>Live tiles: 19 feeds, 5 animations</li>
-          <li>Notification panel, grouped and dismissable</li>
-          <li>Per-app and desktop agents</li>
-          <li>All 36 apps render real content</li>
-        </ul>
+  <section id="try" style="--c:#00833a">
+    <header class="head"><h2>Try it</h2><p>The browser version runs now. The Linux one is for people who like to build things.</p></header>
+    <div class="ways">
+      <div class="way web">
+        <h3>In your browser</h3>
+        <p>Nothing to install. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> for the start screen, or hold <kbd>Ctrl</kbd>+<kbd>Shift</kbd> to see the shortcuts. On a phone, just tap.</p>
+        <a class="btn" href="app/">Open the live demo</a>
       </div>
-      <div style="--key:var(--amber)">
-        <h3>Known gaps</h3>
-        <ul>
-          <li>Taskbar and start screen ignore theme tokens</li>
-          <li>Unhide is last-in-first-out with no picker</li>
-          <li>No control over split direction</li>
-          <li>Settings: only Personalization is wired</li>
-        </ul>
-      </div>
-      <div style="--key:var(--magenta)">
-        <h3>Next</h3>
-        <ul>
-          <li>Theme tokens through the whole shell</li>
-          <li>A window picker for hidden windows</li>
-          <li>Split-direction control before opening</li>
-          <li>Drag-to-swap between tiled panes</li>
-        </ul>
+      <div class="way">
+        <h3>On Linux</h3>
+        <p>Hyprland draws and tiles the windows; Quickshell draws the bar, the start screen and the apps. The code is in <a href="https://github.com/monstercameron/Modern_os/tree/main/hyprland">hyprland/</a>.</p>
+        <p>It is a work in progress. It has only run in a virtual machine with software rendering, never on real hardware, and a fresh clone cannot start the demo with one command yet. The <a href="https://github.com/monstercameron/Modern_os/blob/main/hyprland/README.md">README there</a> says what is missing.</p>
       </div>
     </div>
-  </div>
-</section>
+  </section>
 
+  <footer>Modern OS is open on <a href="https://github.com/monstercameron/Modern_os">GitHub</a>. Names, messages and figures in the pictures are sample content.</footer>
 </main>
 
-<footer>
-  <div class="wrap grid-f">
-    <span>Modern OS — built with React 19, Vite and Tailwind.</span>
-    <a href="https://github.com/monstercameron/Modern_os">github.com/monstercameron/Modern_os</a>
-    <a href="app/">Live demo</a>
-  </div>
-</footer>
+<dialog aria-label="Picture viewer">
+  <div class="lb-top"><span></span><a class="full" href="#">Full size</a><button type="button" data-a="close">Close</button></div>
+  <div class="lb-stage"><img alt=""></div>
+  <div class="lb-bottom"><button type="button" data-a="prev">Previous</button><p aria-live="polite"></p><button type="button" data-a="next">Next</button></div>
+</dialog>
 
 <script>
-  // taskbar clock, same format the desktop uses
-  const clock = document.getElementById('clock');
-  const tick = () => clock.textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
-  tick(); setInterval(tick, 15000);
+(() => {
+  const items = [...document.querySelectorAll('.grid li')]
+  const filters = document.querySelector('.filters')
+  const count = document.querySelector('.count')
+  filters.hidden = false
+  filters.addEventListener('click', (e) => {
+    const b = e.target.closest('button')
+    if (!b) return
+    for (const o of filters.children) o.setAttribute('aria-pressed', String(o === b))
+    let n = 0
+    for (const li of items) {
+      li.hidden = b.dataset.f !== 'all' && !li.dataset.topics.split(' ').includes(b.dataset.f)
+      if (!li.hidden) n++
+    }
+    count.textContent = n + (n === 1 ? ' picture' : ' pictures')
+  })
 
-  // the demo boots on demand, so the page stays light until you ask for it
-  const boot = document.getElementById('demo-boot');
-  boot.addEventListener('click', () => {
-    const stage = document.getElementById('demo-stage');
-    const frame = document.createElement('iframe');
-    frame.src = 'app/';
-    frame.title = 'Modern OS, running live';
-    frame.setAttribute('allow', 'fullscreen');
-    stage.innerHTML = '';
-    stage.appendChild(frame);
-    document.getElementById('demo-state').textContent = 'running';
-  });
+  const dialog = document.querySelector('dialog')
+  if (!dialog.showModal) return
+  const img = dialog.querySelector('img')
+  const where = dialog.querySelector('.lb-top span')
+  const caption = dialog.querySelector('p')
+  const full = dialog.querySelector('.full')
+  const thumbs = items.map((li) => li.firstElementChild)
+  let set = thumbs, at = 0, opener = null
 
-  // the live tile: flip through faces the way a real tile does
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const faces = [...document.querySelectorAll('#live .live__face')];
-  if (faces.length && !reduce.matches) {
-    let i = 0;
-    setInterval(() => {
-      const cur = faces[i];
-      i = (i + 1) % faces.length;
-      const next = faces[i];
-      next.dataset.state = 'wait';
-      requestAnimationFrame(() => {
-        cur.dataset.state = 'out';
-        next.dataset.state = 'in';
-      });
-      setTimeout(() => { cur.dataset.state = 'wait'; }, 600);
-    }, 4200);
+  function show(i) {
+    at = (i + set.length) % set.length
+    const a = set[at]
+    img.width = a.dataset.w
+    img.height = a.dataset.h
+    img.src = a.href
+    img.alt = a.firstElementChild.alt
+    full.href = a.href
+    caption.textContent = a.dataset.caption
+    where.textContent = (at + 1) + ' of ' + set.length
   }
+
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a.shot, a.thumb')
+    if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+    e.preventDefault()
+    opener = a
+    // From the grid, step through what the filter shows; from the page, through everything.
+    set = a.classList.contains('thumb') ? thumbs.filter((t) => !t.parentElement.hidden) : thumbs
+    show(set.findIndex((t) => t.dataset.key === a.dataset.key))
+    dialog.showModal()
+    document.documentElement.style.overflow = 'hidden'
+    dialog.querySelector('[data-a="close"]').focus()
+  })
+  dialog.addEventListener('click', (e) => {
+    const action = e.target.closest('button')?.dataset.a
+    if (action === 'close' || e.target.classList.contains('lb-stage')) dialog.close()
+    else if (action === 'prev') show(at - 1)
+    else if (action === 'next') show(at + 1)
+  })
+  dialog.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); show(at - 1) }
+    if (e.key === 'ArrowRight') { e.preventDefault(); show(at + 1) }
+  })
+  dialog.addEventListener('close', () => {
+    document.documentElement.style.overflow = ''
+    img.removeAttribute('src')
+    opener?.focus({ preventScroll: true })
+  })
+  let start = null
+  const stage = dialog.querySelector('.lb-stage')
+  stage.addEventListener('pointerdown', (e) => { start = e.isPrimary ? [e.clientX, e.clientY] : null })
+  stage.addEventListener('pointerup', (e) => {
+    if (!start || !e.isPrimary) return
+    const dx = e.clientX - start[0], dy = e.clientY - start[1]
+    start = null
+    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) show(at + (dx < 0 ? 1 : -1))
+  })
+  stage.addEventListener('pointercancel', () => { start = null })
+  stage.addEventListener('dragstart', (e) => e.preventDefault())
+})()
+
+// Mark the section in view on the taskbar.
+;(() => {
+  const links = [...document.querySelectorAll('.bar nav a')]
+  const targets = links.map((a) => document.querySelector(a.hash))
+  let queued = false
+  function mark() {
+    queued = false
+    let now = -1
+    targets.forEach((t, i) => { if (t.getBoundingClientRect().top < innerHeight * 0.4) now = i })
+    links.forEach((a, i) => i === now ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current'))
+  }
+  addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(mark) } }, { passive: true })
+  mark()
+})()
 </script>
 </body>
 </html>
