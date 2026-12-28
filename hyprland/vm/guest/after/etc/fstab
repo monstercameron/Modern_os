@@ -1,0 +1,2 @@
+/dev/vda  /           ext4  rw,relatime  0 1
+shell     /mnt/shell  9p    trans=virtio,version=9p2000.L,cache=none,msize=524288,ro,nofail  0 0

@@ -1,0 +1,18 @@
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -730,6 +730,15 @@
+     renderdata.alpha     = presentation.alpha;
+     renderdata.decorate =
+         decorate && !pWindow->backend().traits().suggestsNoBorder && Fullscreen::controller()->getFullscreenModes(pWindow).internal != Fullscreen::FSMODE_FULLSCREEN;
++    // With something of the frame's own above and below it, the client has no
++    // corner of the frame: rounding it would cut notches into those joins. The
++    // border keeps the window's rounding.
++    if (decorate) {
++        const auto RESERVED = pWindow->getWindowExtentsUnified(Desktop::View::RESERVED_EXTENTS);
++        const int  BORDER   = pWindow->presentation().borderSize();
++        if (RESERVED.topLeft.y > BORDER && RESERVED.bottomRight.y > BORDER)
++            renderdata.dontRound = true;
++    }
+     renderdata.rounding      = standalone || renderdata.dontRound ? 0 : pWindow->presentation().rounding() * pMonitor->m_scale;
+     renderdata.roundingPower = standalone || renderdata.dontRound ? 2.0f : pWindow->presentation().roundingPower();
+     renderdata.blur          = !standalone && !ctx.m_renderingSnapshot && pWindow->shouldBlur(presentation);

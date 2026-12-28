@@ -1,0 +1,7 @@
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+
+# The shell draws the window controls, so apps with their own headers leave
+# the close and minimise buttons out.
+[org/gnome/desktop/wm/preferences]
+button-layout=':'

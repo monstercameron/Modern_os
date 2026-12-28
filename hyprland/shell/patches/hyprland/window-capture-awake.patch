@@ -1,0 +1,60 @@
+--- a/src/desktop/state/GlobalWindowController.cpp
++++ b/src/desktop/state/GlobalWindowController.cpp
+@@ -1,3 +1,4 @@
++#include "../../managers/screenshare/ScreenshareManager.hpp"
+ #include "GlobalWindowController.hpp"
+ 
+ #include "WindowState.hpp"
+@@ -31,7 +32,9 @@
+         if (!w->mapped())
+             continue;
+ 
+-        w->setSuspended(w->isHidden() || !w->m_workspace || !w->m_workspace->visible());
++        // Asleep when out of sight, unless a picture of it is being shown: a
++        // suspended app stops drawing, and the picture would stand still.
++        w->setSuspended((w->isHidden() || !w->m_workspace || !w->m_workspace->visible()) && !Screenshare::mgr()->isCapturing(w));
+     }
+ }
+ 
+--- a/src/managers/screenshare/ScreenshareManager.cpp
++++ b/src/managers/screenshare/ScreenshareManager.cpp
+@@ -49,6 +49,10 @@
+     std::erase_if(m_pendingFrames, [&](const WP<CScreenshareFrame>& frame) { return frame.expired() || frame->done(); });
+ }
+ 
++bool CScreenshareManager::isCapturing(PHLWINDOW window) const {
++    return std::ranges::any_of(m_sessions, [&](const auto& s) { return !s.expired() && s->m_sharing && s->m_type == SHARE_WINDOW && s->m_window == window; });
++}
++
+ UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLMONITOR monitor) {
+     if UNLIKELY (!monitor || !State::monitorState()->contains(monitor)) {
+         LOG(Log::ERR, "Client requested sharing of a monitor that is gone");
+--- a/src/managers/screenshare/ScreenshareManager.hpp
++++ b/src/managers/screenshare/ScreenshareManager.hpp
+@@ -214,6 +214,9 @@
+       public:
+         CScreenshareManager();
+ 
++        // A window something is drawing a picture of, wherever it is.
++        bool isCapturing(PHLWINDOW window) const;
++
+         struct SOutputCopyFBState {
+             uint32_t activeSessions       = 0;
+             uint32_t sharingSessions      = 0;
+--- a/src/managers/screenshare/ScreenshareSession.cpp
++++ b/src/managers/screenshare/ScreenshareSession.cpp
+@@ -1,3 +1,4 @@
++#include "../../desktop/state/GlobalWindowController.hpp"
+ #include "ScreenshareManager.hpp"
+ #include "WorkspaceCaptureSource.hpp"
+ #include "../../render/OpenGL.hpp"
+@@ -195,6 +196,9 @@
+         m_sharing = startSharing;
+         return;
+     }
++    // Later: this can be the session's own destructor.
++    if (m_type == SHARE_WINDOW && startSharing != m_sharing)
++        g_pEventLoopManager->doLater([] { Desktop::globalWindowController()->updateSuspendedStates(); });
+     if (startSharing && !m_sharing) {
+         m_sharing = true;
+         IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("1,{}", m_type)});

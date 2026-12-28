@@ -1,0 +1,385 @@
+--- a/src/desktop/state/ViewHitTester.cpp
++++ b/src/desktop/state/ViewHitTester.cpp
+@@ -60,6 +60,10 @@
+             if (ONLY_PRIORITY && !w->priorityFocus())
+                 continue;
+ 
++            // a presented window is not where its box says
++            if (w->m_presented)
++                continue;
++
+             if (w->isFloating() && w->mapped() && w->acceptsInput() && !w->shouldntFocus() && (w->m_state & WINDOW_STATE_PINNED) &&
+                 !w->m_ruleApplicator->noFocus().valueOrDefault() && w != ignoreWindow && !isShadowedByModal(w)) {
+                 const auto BB  = w->getWindowBoxUnified(properties);
+@@ -77,13 +81,31 @@
+         }
+     }
+ 
++    // A ring of presented windows lies under the bottom layer, and what has
++    // dropped behind the tiles is behind both: there the layer takes the pointer.
++    const auto ringTakes = [&]() -> bool {
++        const auto SHOWN = workspace ? workspace : PMONITOR->m_activeWorkspace;
++        if (!std::ranges::any_of(WINDOWS, [&](const auto& w) { return w->m_presented && !w->m_presented->front && w->mapped() && w->m_workspace == SHOWN; }))
++            return false;
++
++        Vector2D local;
++        PHLLS    layer;
++        return !!layerSurfaceAt(pos, &PMONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM], &local, &layer, false);
++    };
++
+     auto windowForWorkspace = [&](bool special) -> PHLWINDOW {
+         // `below`: the floating windows tagged as dropped behind the tiles.
+         auto floating = [&](bool aboveFullscreen, bool below = false) -> PHLWINDOW {
++            if (below && ringTakes())
++                return nullptr;
++
+             for (auto const& w : WINDOWS | std::views::reverse) {
+                 if (w->isFloating() && w->mapped() && w->m_ruleApplicator->m_tagKeeper.isTagged("below") != below)
+                     continue;
+ 
++                if (w->m_presented)
++                    continue;
++
+                 if (special && !w->onSpecialWorkspace()) // because special floating may creep up into regular
+                     continue;
+ 
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -1742,7 +1742,8 @@
+     if (!m_backend->traits().suggestsNoBorder)                              // don't animate out if they weren't animated in.
+         *m_realPosition = m_realPosition->value() + Vector2D(0.01f, 0.01f); // it has to be animated, otherwise CesktopAnimationManager will ignore it
+ 
+-    const float FADEOUTALPHA =
++    // A presented window is not where it is seen: it has no fade-out to leave.
++    const float FADEOUTALPHA = m_presented ? 0.F :
+         m_presentation->alphaValue(WINDOW_ALPHA_FADE) * m_presentation->alphaValue(WINDOW_ALPHA_FULLSCREEN) * m_presentation->alphaValue(WINDOW_ALPHA_LAYOUT);
+ 
+     // FIXME: this shouldn't be needed but it is because style is decided by the fuckin anim from this
+--- a/src/desktop/view/window/Window.hpp
++++ b/src/desktop/view/window/Window.hpp
+@@ -191,6 +191,18 @@
+         // For the noclosefor windowrule
+         Time::steady_tp m_closeableSince = Time::steadyNow();
+ 
++        // Drawn somewhere other than where it is: the compositor scales it so that
++        // the box its reserved frame covers fills this one (global layout
++        // coordinates). A presented window takes no input; whoever presents it
++        // deals with that. One in front is drawn over the floating windows,
++        // otherwise under the bottom layer.
++        struct SPresentation {
++            CBox box;
++            bool front = false;
++        };
++        std::optional<SPresentation> m_presented;
++#define HYPRLAND_WINDOW_PRESENTATION 1
++
+         // For the list lookup
+         bool operator==(const CWindow& rhs) const;
+ 
+--- a/src/render/ElementRenderer.cpp
++++ b/src/render/ElementRenderer.cpp
+@@ -296,6 +296,13 @@
+         if (m_renderData.renderingTransformedSource)
+             return m_renderData.damage.copy();
+ 
++        // A presented window: the damage is where it is shown.
++        if (m_renderData.renderModif.damageInOutput) {
++            CBox shown = windowBox;
++            m_renderData.renderModif.applyToBox(shown);
++            return m_renderData.damage.copy().intersect(shown);
++        }
++
+         CRegion renderDamage = m_renderData.damage.copy().intersect(windowBox);
+         m_renderData.renderModif.applyToRegion(renderDamage);
+         return renderDamage;
+@@ -311,6 +318,11 @@
+     float rounding      = m_data.rounding;
+     float roundingPower = m_data.roundingPower;
+ 
++    if (m_renderData.renderModif.damageInOutput) {
++        rounding *= m_renderData.renderModif.combinedScale();
++        element->m_data.blur = false; // the blur is worked out where the window is
++    }
++
+     rounding -= 1; // to fix a border issue
+ 
+     if (m_data.dontRound) {
+--- a/src/render/OpenGL.cpp
++++ b/src/render/OpenGL.cpp
+@@ -2631,6 +2631,7 @@
+             switch (type) {
+                 case RMOD_TYPE_SCALE: box.scale(std::any_cast<float>(val)); break;
+                 case RMOD_TYPE_SCALECENTER: box.scaleFromCenter(std::any_cast<float>(val)); break;
++                case RMOD_TYPE_SCALEXY: box.scale(std::any_cast<Vector2D>(val)); break;
+                 case RMOD_TYPE_TRANSLATE: box.translate(std::any_cast<Vector2D>(val)); break;
+                 case RMOD_TYPE_ROTATE: box.rot += std::any_cast<float>(val); break;
+                 case RMOD_TYPE_ROTATECENTER: {
+@@ -2656,6 +2657,7 @@
+             switch (type) {
+                 case RMOD_TYPE_SCALE: rg.scale(std::any_cast<float>(val)); break;
+                 case RMOD_TYPE_SCALECENTER: rg.scale(std::any_cast<float>(val)); break;
++                case RMOD_TYPE_SCALEXY: rg.scale(std::any_cast<Vector2D>(val)); break;
+                 case RMOD_TYPE_TRANSLATE: rg.translate(std::any_cast<Vector2D>(val)); break;
+                 case RMOD_TYPE_ROTATE: /* TODO */
+                 case RMOD_TYPE_ROTATECENTER: break;
+@@ -2673,6 +2675,11 @@
+         try {
+             switch (type) {
+                 case RMOD_TYPE_SCALE: scale *= std::any_cast<float>(val); break;
++                case RMOD_TYPE_SCALEXY: {
++                    const auto SCALE = std::any_cast<Vector2D>(val);
++                    scale *= std::min(SCALE.x, SCALE.y);
++                    break;
++                }
+                 case RMOD_TYPE_SCALECENTER:
+                 case RMOD_TYPE_TRANSLATE:
+                 case RMOD_TYPE_ROTATE:
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -27,6 +27,7 @@
+ #include "../protocols/PresentationTime.hpp"
+ #include "../protocols/core/DataDevice.hpp"
+ #include "../protocols/core/Compositor.hpp"
++#include "../protocols/core/Subcompositor.hpp"
+ #include "../protocols/DRMSyncobj.hpp"
+ #include "../protocols/LinuxDMABUF.hpp"
+ #include "../protocols/InputCapture.hpp"
+@@ -352,6 +353,58 @@
+                               });
+ }
+ 
++// A ring: windows presented under the bottom layer. Floating windows that have
++// dropped behind the tiles are drawn before it, so they are behind it too.
++static bool hasRing(const PHLWORKSPACE& pWorkspace) {
++    return std::ranges::any_of(Desktop::windowState()->windows(),
++                               [&](const auto& w) { return w->m_presented && !w->m_presented->front && w->mapped() && w->m_workspace == pWorkspace; });
++}
++
++// Windows shown somewhere other than where they are, scaled to the box given.
++void IHyprRenderer::renderPresentedWindows(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& time, eSceneMode mode, bool front,
++                                           const SRenderModifData& around) {
++    if (Fullscreen::controller()->hasFullscreen(pWorkspace))
++        return;
++
++    if (!front && hasRing(pWorkspace)) {
++        for (auto const& w : Desktop::windowState()->windows()) {
++            if (w->m_presented || !w->mapped() || w->isHidden() || !w->isFloating() || (w->m_state & WINDOW_STATE_PINNED) || !w->m_ruleApplicator->m_tagKeeper.isTagged("below") ||
++                w->onSpecialWorkspace() || !shouldRenderWindowInScene(w, pMonitor, pWorkspace, mode))
++                continue;
++
++            renderWindow(ctx, w, pMonitor, w->presentation().renderPresentation(mode), time, true, RENDER_PASS_ALL);
++        }
++    }
++
++    for (auto const& w : Desktop::windowState()->windows()) {
++        if (!w->m_presented || w->m_presented->front != front)
++            continue;
++
++        if (!w->mapped() || w->isHidden() || !shouldRenderWindowInScene(w, pMonitor, pWorkspace, mode))
++            continue;
++
++        const auto PRESENTATION = w->presentation().renderPresentation(mode);
++        CBox       from         = w->getWindowBoxUnified(Desktop::View::RESERVED_EXTENTS);
++        from.translate(PRESENTATION.workspaceOffset + PRESENTATION.floatingOffset - pMonitor->m_position).scale(pMonitor->m_scale);
++        CBox to = w->m_presented->box;
++        to.translate(PRESENTATION.workspaceOffset - pMonitor->m_position).scale(pMonitor->m_scale);
++
++        if (from.w < 1 || from.h < 1 || to.w < 1 || to.h < 1)
++            continue; // an empty box shows nothing: the window is put away
++
++        const Vector2D   SCALE = {to.w / from.w, to.h / from.h};
++        SRenderModifData modif;
++        modif.damageInOutput = true;
++        modif.modifs.emplace_back(SRenderModifData::eRenderModifType::RMOD_TYPE_SCALEXY, SCALE);
++        modif.modifs.emplace_back(SRenderModifData::eRenderModifType::RMOD_TYPE_TRANSLATE, to.pos() - from.pos() * SCALE);
++        modif.modifs.insert(modif.modifs.end(), around.modifs.begin(), around.modifs.end());
++
++        currentPass(ctx).add(makeUnique<CRendererHintsPassElement>(CRendererHintsPassElement::SData{modif}));
++        renderWindow(ctx, w, pMonitor, PRESENTATION, time, true, RENDER_PASS_ALL);
++        currentPass(ctx).add(makeUnique<CRendererHintsPassElement>(CRendererHintsPassElement::SData{around}));
++    }
++}
++
+ void IHyprRenderer::renderWorkspaceWindowsFullscreen(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& time) {
+     renderWorkspaceWindowsFullscreen(ctx, pMonitor, pWorkspace, time, eSceneMode::MONITOR);
+ }
+@@ -376,7 +429,7 @@
+         if (w->presentation().alphaValue(WINDOW_ALPHA_FADE) * w->presentation().alphaValue(WINDOW_ALPHA_FULLSCREEN) == 0.f)
+             continue;
+ 
+-        if (Fullscreen::controller()->isFullscreen(w))
++        if (Fullscreen::controller()->isFullscreen(w) || w->m_presented)
+             continue;
+ 
+         windows.emplace_back(w);
+@@ -454,8 +507,8 @@
+         if (mode != eSceneMode::MONITOR && w->isFloating() && (w->m_state & WINDOW_STATE_PINNED))
+             continue;
+ 
+-        const bool shouldSkipWindow =
+-            w->m_workspace != pWorkspaceWindow->m_workspace || !w->isFloating() || !w->shouldRenderOverFullscreen() || !w->mapped() || Fullscreen::controller()->isFullscreen(w);
++        const bool shouldSkipWindow = w->m_presented.has_value() || w->m_workspace != pWorkspaceWindow->m_workspace || !w->isFloating() || !w->shouldRenderOverFullscreen() ||
++            !w->mapped() || Fullscreen::controller()->isFullscreen(w);
+ 
+         if (shouldSkipWindow)
+             continue;
+@@ -500,13 +553,17 @@
+         if (!shouldRenderWindowInScene(w, pMonitor, pWorkspace, mode))
+             continue;
+ 
++        if (w->m_presented)
++            continue; // drawn by renderPresentedWindows
++
+         windows.emplace_back(w);
+     }
+ 
+     // Floating windows tagged "below" have dropped behind the tiles.
+     const auto IS_BELOW = [](const PHLWINDOWREF& w) { return w->isFloating() && !(w->m_state & WINDOW_STATE_PINNED) && w->m_ruleApplicator->m_tagKeeper.isTagged("below"); };
++    const bool UNDER_RING = !SPECIAL && hasRing(pWorkspace); // drawn already, by renderPresentedWindows
+     for (auto& w : windows) {
+-        if (!IS_BELOW(w) || SPECIAL != w->onSpecialWorkspace() || (SPECIAL && w->m_monitor != pWorkspace->m_monitor))
++        if (UNDER_RING || !IS_BELOW(w) || SPECIAL != w->onSpecialWorkspace() || (SPECIAL && w->m_monitor != pWorkspace->m_monitor))
+             continue;
+         // The reference is kept: the tiled passes look at every one of them.
+         renderWindow(ctx, w.lock(), pMonitor, w->presentation().renderPresentation(mode), time, true, RENDER_PASS_ALL);
+@@ -1275,11 +1332,14 @@
+ 
+         Event::bus()->m_events.render.stage.emit({RENDER_POST_WALLPAPER, pMonitor, ctx});
+ 
++        renderPresentedWindows(ctx, pMonitor, pWorkspace, time, mode, false, RENDERMODIFDATA);
++
+         for (auto const& ls : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM]) {
+             renderLayer(ctx, ls.lock(), pMonitor, time, false, false, mode != eSceneMode::MONITOR);
+         }
+         renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_LAYER_BOTTOM, SHELL_WORKSPACE, mode);
+-    }
++    } else
++        renderPresentedWindows(ctx, pMonitor, pWorkspace, time, mode, false, RENDERMODIFDATA);
+ 
+     // pre window pass
+     if (preBlurQueued(ctx))
+@@ -1322,6 +1382,8 @@
+         }
+     }
+ 
++    renderPresentedWindows(ctx, pMonitor, pWorkspace, time, mode, true, RENDERMODIFDATA);
++
+     // pinned always above
+     for (auto const& w : Desktop::windowState()->windows()) {
+         if (w->isHidden() && !w->mapped())
+@@ -3030,6 +3092,21 @@
+     if (damageBox.empty())
+         return;
+ 
++    // A presented window's picture changes where it is shown, whichever of its
++    // surfaces it was that changed.
++    auto root = pSurface;
++    while (root->m_role && root->m_role->role() == SURFACE_ROLE_SUBSURFACE) {
++        const auto SUB = sc<CSubsurfaceRole*>(root->m_role.get())->m_subsurface.lock();
++        if (!SUB || !SUB->m_parent)
++            break;
++        root = SUB->m_parent.lock();
++    }
++    if (const auto ROOT = Desktop::View::CWLSurface::fromResource(root); ROOT && ROOT->view() && ROOT->view()->type() == Desktop::View::VIEW_TYPE_WINDOW) {
++        const auto WINDOW = Desktop::View::CWindow::fromView(ROOT->view());
++        if (WINDOW && WINDOW->m_presented)
++            this->damageBox(WINDOW->m_presented->box.copy().expand(2));
++    }
++
+     if (scale != 1.0)
+         damageBox.scale(scale);
+ 
+@@ -3059,6 +3136,9 @@
+ }
+ 
+ void IHyprRenderer::damageWindow(PHLWINDOW pWindow, bool forceFull) {
++    if (pWindow->m_presented)
++        damageBox(pWindow->m_presented->box.copy().expand(2));
++
+     CBox       windowBox        = pWindow->getFullWindowBoundingBox();
+     const auto PWINDOWWORKSPACE = pWindow->m_workspace;
+     if (PWINDOWWORKSPACE && PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated() && !(pWindow->m_state & WINDOW_STATE_PINNED))
+--- a/src/render/Renderer.hpp
++++ b/src/render/Renderer.hpp
+@@ -291,6 +291,8 @@
+         void renderWorkspaceWindows(CRenderContext& ctx, PHLMONITOR, PHLWORKSPACE, const Time::steady_tp&, eSceneMode);
+         void renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, const Vector2D& translate = {0, 0},
+                                           const float& scale = 1.f);
++        void renderPresentedWindows(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, eSceneMode mode, bool front,
++                                    const SRenderModifData& around);
+         void renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, eSceneMode mode,
+                                           const Vector2D& translate = {0, 0}, const float& scale = 1.f);
+         void renderWindow(CRenderContext& ctx, PHLWINDOW, PHLMONITOR, const SWindowRenderPresentation&, const Time::steady_tp&, bool, eRenderPassMode, bool ignorePosition = false,
+--- a/src/render/pass/Pass.cpp
++++ b/src/render/pass/Pass.cpp
+@@ -14,6 +14,7 @@
+ #include "../../state/MonitorState.hpp"
+ #include "RectPassElement.hpp"
+ #include "BackdropScopePassElement.hpp"
++#include "RendererHintsPassElement.hpp"
+ #include "macros.hpp"
+ 
+ using namespace Render;
+@@ -44,6 +45,19 @@
+ 
+     // TODO: use precompute blur for instances where there is nothing in between
+ 
++    // What each element of a presented window is drawn through, as the hints
++    // before it say. It is culled by where it ends up, not by its own box.
++    std::vector<const SRenderModifData*> presented(m_passElements.size(), nullptr);
++    const SRenderModifData*              through = nullptr;
++    for (size_t i = 0; i < m_passElements.size(); ++i) {
++        if (m_passElements[i].element->type() == EK_HINTS) {
++            const auto& MODIF = sc<CRendererHintsPassElement*>(m_passElements[i].element.get())->m_data.renderModif;
++            if (MODIF)
++                through = MODIF->damageInOutput ? &*MODIF : nullptr;
++        }
++        presented[i] = through;
++    }
++
+     CRegion newDamage = m_damage.copy().intersect(CBox{{}, pMonitor->m_transformedSize});
+     for (auto& el : m_passElements | std::views::reverse) {
+ 
+@@ -58,7 +72,10 @@
+             continue;
+         }
+ 
+-        auto bb = bb1->scale(pMonitor->m_scale);
++        auto       bb   = bb1->scale(pMonitor->m_scale);
++        const auto SHOW = presented[&el - m_passElements.data()];
++        if (SHOW)
++            SRenderModifData{*SHOW}.applyToBox(bb);
+ 
+         // drop if empty
+         if (CRegion copy = newDamage.copy(); copy.intersect(bb).empty()) {
+@@ -68,7 +85,8 @@
+ 
+         el.elementDamage = newDamage;
+ 
+-        auto opaque = el.element->opaqueRegion(ctx);
++        // A presented window hides nothing: only the desktop is behind it.
++        auto opaque = SHOW ? CRegion{} : el.element->opaqueRegion(ctx);
+ 
+         if (!opaque.empty()) {
+             // scale and rounding is very particular so we have to use CBoxes scale and round functions
+--- a/src/render/types.hpp
++++ b/src/render/types.hpp
+@@ -71,6 +71,7 @@
+             RMOD_TYPE_TRANSLATE,    /* translate by a Vector2D */
+             RMOD_TYPE_ROTATE,       /* rotate by a float in rad from top left */
+             RMOD_TYPE_ROTATECENTER, /* rotate by a float in rad from center */
++            RMOD_TYPE_SCALEXY,      /* scale by a Vector2D, for each axis */
+         };
+ 
+         std::vector<std::pair<eRenderModifType, std::any>> modifs;
+@@ -80,6 +81,10 @@
+         float                                              combinedScale();
+ 
+         bool                                               enabled = true;
++
++        // The damage being drawn to is where things end up, not where they are
++        // before the modifiers: set for a window presented somewhere else.
++        bool damageInOutput = false;
+     };
+ 
+     struct SRenderData {

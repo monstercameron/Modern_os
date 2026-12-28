@@ -1,0 +1,43 @@
+--- a/src/desktop/state/ViewHitTester.cpp
++++ b/src/desktop/state/ViewHitTester.cpp
+@@ -68,7 +68,7 @@
+             if (w->isFloating() && w->mapped() && w->acceptsInput() && !w->shouldntFocus() && (w->m_state & WINDOW_STATE_PINNED) &&
+                 !w->m_ruleApplicator->noFocus().valueOrDefault() && w != ignoreWindow && !isShadowedByModal(w)) {
+                 const auto BB  = w->getWindowBoxUnified(properties);
+-                CBox       box = BB.copy().expand(!w->backend().traits().overrideRedirect ? BORDER_GRAB_AREA : 0);
++                CBox       box = BB.copy();
+                 if (HITBOX_SHRINK > 0 && w != LASTFOCUSED)
+                     box = box.copy().expand(-HITBOX_SHRINK);
+                 if (box.containsPoint(pos))
+@@ -134,7 +134,7 @@
+                         continue;
+ 
+                     const auto BB  = w->getWindowBoxUnified(properties);
+-                    CBox       box = BB.copy().expand(!w->backend().traits().overrideRedirect ? BORDER_GRAB_AREA : 0);
++                    CBox       box = BB.copy();
+                     if (HITBOX_SHRINK > 0 && w != LASTFOCUSED)
+                         box = box.copy().expand(-HITBOX_SHRINK);
+                     if (box.containsPoint(pos)) {
+--- a/src/managers/input/InputManager.cpp
++++ b/src/managers/input/InputManager.cpp
+@@ -874,7 +874,8 @@
+     // TODO detect click on LS properly
+     if (*PRESIZEONBORDER && !g_pSessionLockManager->isSessionLocked() && !m_lastFocusOnLS && e.state == WL_POINTER_BUTTON_STATE_PRESSED &&
+         (!w || !w->backend().traits().overrideRedirect)) {
+-        if (w && !Fullscreen::controller()->isFullscreen(w)) {
++        // a floating window is not resized from outside its frame
++        if (w && !w->isFloating() && !Fullscreen::controller()->isFullscreen(w)) {
+             const CBox real = w->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+             const CBox grab = {real.x - BORDER_GRAB_AREA, real.y - BORDER_GRAB_AREA, real.width + 2 * BORDER_GRAB_AREA, real.height + 2 * BORDER_GRAB_AREA};
+ 
+@@ -2215,7 +2216,8 @@
+ 
+ void CInputManager::setCursorIconOnBorder(PHLWINDOW w) {
+     // ignore X11 OR windows, they shouldn't be touched
+-    if (w->backend().isX11() && w->backend().traits().overrideRedirect) {
++    if (w->isFloating() || (w->backend().isX11() && w->backend().traits().overrideRedirect)) {
++        m_borderIconDirection = BORDERICON_NONE;
+         Pointer::Cursor::overrideController->unsetOverride(Pointer::Cursor::CURSOR_OVERRIDE_WINDOW_EDGE);
+         return;
+     }
+

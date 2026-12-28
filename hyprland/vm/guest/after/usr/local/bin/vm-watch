@@ -1,0 +1,16 @@
+#!/bin/sh
+# Reload Hyprland and restart Quickshell when a file in the share changes.
+# Edits made on the host do not raise inotify events here, so poll.
+sum() { find /mnt/shell -type f -printf '%p %T@ %s\n' 2>/dev/null | sort | md5sum; }
+old=$(sum)
+while sleep 1; do
+  new=$(sum)
+  [ "$new" = "$old" ] && continue
+  old=$new
+  hyprctl -i 0 reload >/dev/null 2>&1
+  # Only this session's shell: twin.sh may have one running too, but in its own
+  # runtime folder. This script has no display of its own, so without
+  # --any-display nothing matches. One call ends one instance.
+  while quickshell kill --any-display -p /mnt/shell >/dev/null 2>&1; do sleep 0.2; done
+  hyprctl -i 0 dispatch 'hl.dsp.exec_cmd("sh /mnt/shell/keep-running.sh /mnt/shell")' >/dev/null 2>&1
+done

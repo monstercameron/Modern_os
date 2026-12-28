@@ -1,0 +1,50 @@
+--- a/src/protocols/Screencopy.cpp
++++ b/src/protocols/Screencopy.cpp
+@@ -26,15 +26,15 @@
+ 
+ void CScreencopyClient::captureOutput(uint32_t frame, int32_t overlayCursor_, wl_resource* output, CBox box) {
+     const auto PMONITORRES = CWLOutputResource::fromResource(output);
+-    if (!PMONITORRES || !PMONITORRES->m_monitor) {
+-        LOG(Log::ERR, "Tried to capture invalid output/monitor in {:x}", (uintptr_t)this);
+-        m_resource->error(-1, "invalid output");
+-        return;
+-    }
+-
+-    const auto PMONITOR = PMONITORRES->m_monitor.lock();
+-    auto       session  = box.w == 0 && box.h == 0 ? Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR) :
+-                                                     Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR, box);
++    // Unplugged since the client asked is no fault of the client's: the frame is
++    // made and fails, where an error here would disconnect it.
++    const auto              PMONITOR = PMONITORRES ? PMONITORRES->m_monitor.lock() : nullptr;
++    WP<CScreenshareSession> session;
++    if LIKELY (PMONITOR)
++        session = box.w == 0 && box.h == 0 ? Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR) :
++                                             Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR, box);
++    else
++        LOG(Log::DEBUG, "Tried to capture invalid output/monitor in {:x}", (uintptr_t)this);
+ 
+     const auto FRAME = PROTO::screencopy->m_frames.emplace_back(
+         makeShared<CScreencopyFrame>(makeShared<CZwlrScreencopyFrameV1>(m_resource->client(), m_resource->version(), frame), session, !!overlayCursor_));
+--- a/src/protocols/ToplevelExport.cpp
++++ b/src/protocols/ToplevelExport.cpp
+@@ -28,12 +28,14 @@
+ }
+ 
+ void CToplevelExportClient::captureToplevel(uint32_t frame, int32_t overlayCursor_, PHLWINDOW handle) {
+-    if UNLIKELY (!handle) {
+-        LOG(Log::ERR, "Couldn't capture (window doesn't exist)");
+-        return;
+-    }
+-
+-    auto session = Screenshare::mgr()->getManagedSession(m_resource->client(), handle);
++    // The window may have closed since the client asked. The frame is made all the
++    // same, and fails: the client already holds it, and destroying an object we
++    // never made is a protocol error that disconnects it.
++    WP<CScreenshareSession> session;
++    if LIKELY (handle)
++        session = Screenshare::mgr()->getManagedSession(m_resource->client(), handle);
++    else
++        LOG(Log::DEBUG, "Couldn't capture (window doesn't exist)");
+ 
+     // create a frame
+     const auto FRAME = PROTO::toplevelExport->m_frames.emplace_back(

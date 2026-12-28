@@ -1,0 +1,144 @@
+--- a/src/desktop/state/ViewHitTester.cpp
++++ b/src/desktop/state/ViewHitTester.cpp
+@@ -2,6 +2,7 @@
+ #include "FocusState.hpp"
+ #include "ViewStateTracker.hpp"
+ #include "../view/LayerSurface.hpp"
++#include "../view/LayerAttachment.hpp"
+ #include "../view/WLSurface.hpp"
+ #include "../view/window/Window.hpp"
+ #include "../../config/ConfigValue.hpp"
+@@ -373,7 +374,20 @@
+         if (!ls->mapped() || !ls->acceptsInput() || (aboveLockscreen && ls->m_ruleApplicator->aboveLock().valueOrDefault() != 2))
+             continue;
+ 
+-        auto [surf, local] = ls->m_layerSurface->m_surface->at(pos - ls->m_geometry.pos(), true);
++        Vector2D origin = ls->m_geometry.pos();
++
++        // One attached to a window is where the window is drawn, and under whatever covers that.
++        if (const auto OWNER = attachedWindow(ls.lock()); OWNER) {
++            const auto AT  = OWNER->position(IGeometric::GEOMETRIC_CURRENT);
++            const auto OWN = OWNER->size(IGeometric::GEOMETRIC_CURRENT);
++            const CBox BOX = attachedBox(ls.lock(), OWNER, {AT.x, AT.y, OWN.x, OWN.y});
++            if (!BOX.containsPoint(pos) || !OWNER->m_workspace || !OWNER->m_workspace->visible() ||
++                windowAt(pos, RESERVED_EXTENTS | INPUT_EXTENTS | ALLOW_FLOATING) != OWNER)
++                continue;
++            origin = BOX.pos();
++        }
++
++        auto [surf, local] = ls->m_layerSurface->m_surface->at(pos - origin, true);
+ 
+         if (surf) {
+             if (!surf->m_current.inputIsInfinite && surf->m_current.input.empty())
+--- a/src/desktop/view/LayerAttachment.hpp
++++ b/src/desktop/view/LayerAttachment.hpp
+@@ -0,0 +1,47 @@
++#pragma once
++
++#include "LayerSurface.hpp"
++#include "window/Window.hpp"
++#include "../state/WindowState.hpp"
++#include "../../protocols/LayerShell.hpp"
++
++#include <charconv>
++
++// For plugins: layer surfaces can be made part of a window.
++#define HYPRLAND_ATTACHED_LAYERS 1
++
++namespace Desktop::View {
++    // A layer surface whose namespace ends in "@0x<window address>" is part of
++    // that window: drawn with it, so it follows it and is covered with it, in
++    // the room a decoration reserves under the window's surface or beside it.
++    inline PHLWINDOW attachedWindow(const PHLLS& layer) {
++        if (!layer)
++            return nullptr;
++        const auto AT = layer->m_namespace.rfind("@0x");
++        if (AT == std::string::npos)
++            return nullptr;
++        uintptr_t   address = 0;
++        const char* first   = layer->m_namespace.data() + AT + 3;
++        const char* last    = layer->m_namespace.data() + layer->m_namespace.size();
++        if (std::from_chars(first, last, address, 16).ptr != last || !address)
++            return nullptr;
++        for (auto const& w : Desktop::windowState()->windows()) {
++            if (reinterpret_cast<uintptr_t>(w.get()) == address)
++                return w->mapped() ? w : nullptr;
++        }
++        return nullptr;
++    }
++
++    // Where it goes when the window's surface is at `at`. Anchored to the bottom
++    // and right alone, it lies inside the surface, in that corner.
++    inline CBox attachedBox(const PHLLS& layer, const PHLWINDOW& window, const CBox& at) {
++        const auto SIZE     = layer->size(IGeometric::GEOMETRIC_CURRENT);
++        const auto ANCHOR   = layer->m_layerSurface->m_current.anchor;
++        if (ANCHOR == (ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT))
++            return {at.x + at.w - SIZE.x, at.y + at.h - SIZE.y, SIZE.x, SIZE.y};
++        const auto RESERVED = window->getWindowExtentsUnified(RESERVED_EXTENTS);
++        if (RESERVED.bottomRight.x > RESERVED.bottomRight.y)
++            return {at.x + at.w, at.y, SIZE.x, SIZE.y};
++        return {at.x, at.y + at.h, SIZE.x, SIZE.y};
++    }
++}
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -1,4 +1,5 @@
+ #include "Renderer.hpp"
++#include "../desktop/view/LayerAttachment.hpp"
+ #include "../Compositor.hpp"
+ #include "../helpers/math/Math.hpp"
+ #include <algorithm>
+@@ -891,6 +892,42 @@
+             renderdata.blur = windowBlur;
+         }
+ 
++        // Layers attached to the window are part of it (LayerAttachment.hpp).
++        if (!standalone && !ignorePosition) {
++            const CBox AT = {renderdata.pos.x, renderdata.pos.y, renderdata.w, renderdata.h};
++            for (auto const& level : pMonitor->m_layerSurfaceLayers) {
++                for (auto const& ref : level) {
++                    const auto LS = ref.lock();
++                    if (!LS || !LS->mapped() || Desktop::View::attachedWindow(LS) != pWindow)
++                        continue;
++
++                    const CBox                       BOX      = Desktop::View::attachedBox(LS, pWindow, AT);
++                    CSurfacePassElement::SRenderData attached = {pMonitor, time, BOX.pos()};
++                    attached.w                                = BOX.w;
++                    attached.h                                = BOX.h;
++                    attached.surface                          = LS->wlSurface()->resource();
++                    attached.pLS                              = LS;
++                    attached.decorate                         = false;
++                    attached.fadeAlpha                        = fullAlpha * LS->alpha()[Desktop::View::LS_ALPHA_FADE]->value();
++                    attached.clipBox                          = CBox{0, 0, pMonitor->m_size.x, pMonitor->m_size.y}.scale(pMonitor->m_scale).round();
++
++                    LS->wlSurface()->resource()->breadthfirst(
++                        [this, &ctx, &attached, &LS](SP<CWLSurfaceResource> s, const Vector2D& offset, void* data) {
++                            if (!s->m_current.texture || s->m_current.size.x < 1 || s->m_current.size.y < 1)
++                                return;
++
++                            attached.localPos    = offset;
++                            attached.texture     = s->m_current.texture;
++                            attached.surface     = s;
++                            attached.mainSurface = s == LS->wlSurface()->resource();
++                            addPassElement(ctx, makeUnique<CSurfacePassElement>(attached));
++                            attached.surfaceCounter++;
++                        },
++                        nullptr);
++                }
++            }
++        }
++
+         addPassElement(ctx, makeUnique<CBackdropScopePassElement>(CBackdropScopePassElement::eAction::END, backdropScope));
+     }
+ 
+@@ -1088,6 +1125,10 @@
+     if (!pLayer)
+         return;
+ 
++    // One attached to a window is drawn with it (its popups still here).
++    if (!popups && Desktop::View::attachedWindow(pLayer))
++        return;
++
+     if (!ctx.shouldRenderContent(pLayer->m_ruleApplicator->noScreenShare().valueOrDefault()))
+         return;
+ 

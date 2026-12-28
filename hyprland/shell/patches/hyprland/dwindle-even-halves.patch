@@ -1,0 +1,41 @@
+--- a/src/layout/algorithm/tiled/dwindle/DwindleAlgorithm.cpp
++++ b/src/layout/algorithm/tiled/dwindle/DwindleAlgorithm.cpp
+@@ -11,6 +11,7 @@
+ #include "../../../../managers/fullscreen/handler/FullscreenHandler.hpp"
+ 
+ #include "../../../../config/ConfigValue.hpp"
++#include "../../../../config/shared/complex/ComplexDataTypes.hpp"
+ #include "../../../../desktop/state/FocusState.hpp"
+ #include "../../../../output/Monitor.hpp"
+ #include "../../../../Compositor.hpp"
+@@ -42,14 +43,28 @@
+ 
+         const auto SPLITSIDE = !splitTop;
+ 
++        // Share out what will show, not the node. The screen's own gap is already
++        // outside the root, so a node's edge on it gets no gap, where an edge next
++        // to another window does; halving the box would leave the two unequal.
++        static auto PGAPSINDATA = CConfigValue<Config::IComplexConfigValue>("general:gaps_in");
++        const auto* GAPS        = sc<Config::CCssGapData*>(PGAPSINDATA.ptr());
++        const SDwindleNodeData* root = this;
++        while (auto parent = root->pParent.lock())
++            root = parent.get();
++        const auto firstOf = [&](double size, bool before, bool after, double gapBefore, double gapAfter) -> float {
++            // Each side of the split takes a gap too.
++            const double shown = size - (before ? gapBefore : 0) - (after ? gapAfter : 0) - gapBefore - gapAfter;
++            return (before ? gapBefore : 0) + shown / 2.0 * splitRatio + gapAfter;
++        };
++
+         if (SPLITSIDE) {
+             // split left/right
+-            const float FIRSTSIZE = box.w / 2.0 * splitRatio;
++            const float FIRSTSIZE = firstOf(box.w, box.x > root->box.x + 1, box.x + box.w < root->box.x + root->box.w - 1, GAPS->m_left, GAPS->m_right);
+             children[0]->box      = CBox{box.x, box.y, FIRSTSIZE, box.h}.noNegativeSize();
+             children[1]->box      = CBox{box.x + FIRSTSIZE, box.y, box.w - FIRSTSIZE, box.h}.noNegativeSize();
+         } else {
+             // split top/bottom
+-            const float FIRSTSIZE = box.h / 2.0 * splitRatio;
++            const float FIRSTSIZE = firstOf(box.h, box.y > root->box.y + 1, box.y + box.h < root->box.y + root->box.h - 1, GAPS->m_top, GAPS->m_bottom);
+             children[0]->box      = CBox{box.x, box.y, box.w, FIRSTSIZE}.noNegativeSize();
+             children[1]->box      = CBox{box.x, box.y + FIRSTSIZE, box.w, box.h - FIRSTSIZE}.noNegativeSize();
+         }

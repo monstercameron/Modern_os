@@ -1,0 +1,13 @@
+--- a/src/render/pass/Pass.cpp
++++ b/src/render/pass/Pass.cpp
+@@ -58,7 +58,9 @@
+         presented[i] = through;
+     }
+ 
+-    CRegion newDamage = m_damage.copy().intersect(CBox{{}, pMonitor->m_transformedSize});
++    // A window's own capture can be larger than the screen it is on.
++    const Vector2D BOUNDS    = ctx.m_data.projectionType == RPT_EXPORT ? ctx.m_data.fbSize : pMonitor->m_transformedSize;
++    CRegion        newDamage = m_damage.copy().intersect(CBox{{}, BOUNDS});
+     for (auto& el : m_passElements | std::views::reverse) {
+ 
+         if (newDamage.empty() && !el.element->undiscardable(ctx)) {

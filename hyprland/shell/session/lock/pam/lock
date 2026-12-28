@@ -1,0 +1,4 @@
+#%PAM-1.0
+# The lock screen's own PAM service, read from this folder: nothing in /etc.
+auth required pam_unix.so
+account required pam_unix.so

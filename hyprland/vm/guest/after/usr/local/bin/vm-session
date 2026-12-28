@@ -1,0 +1,25 @@
+#!/bin/sh
+# Hyprland with the config from the shared folder, plus the reload watcher.
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland
+export XCURSOR_THEME=Adwaita XCURSOR_SIZE=24
+# The shell's own Hyprland build (shell/patches) when the guest has one; make
+# ~/.use-stock-hyprland to go back to the package's.
+patched=/opt/modern-hyprland
+plugin=${XDG_CACHE_HOME:-$HOME/.cache}/modern-shell
+if [ -x "$patched/bin/Hyprland" ] && [ ! -e "$HOME/.use-stock-hyprland" ]; then
+    plugin=$plugin/patched
+    export PKG_CONFIG_PATH="$patched/share/pkgconfig" MODERN_PLUGIN="$plugin/modern.so"
+    set -- --path "$patched/bin/Hyprland"
+else
+    set --
+fi
+# The window frames are a plugin, built for the Hyprland that loads it. The
+# config starts without it if this fails: journalctl -b -t vm-plugin.
+make -C /mnt/shell/plugin OUT="$plugin" 2>&1 | systemd-cat -t vm-plugin
+unset PKG_CONFIG_PATH
+# A greeter restart leaves the last session's watcher behind; two would fight.
+pkill -x vm-watch 2>/dev/null
+vm-watch &
+watcher=$!
+systemd-cat -t vm-session start-hyprland "$@" -- -c /mnt/shell/hyprland.lua
+kill "$watcher"

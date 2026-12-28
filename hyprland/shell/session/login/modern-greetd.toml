@@ -1,0 +1,20 @@
+# A second login screen, on console 7: logind starts no text login there. The first one (greetd.service and
+# /etc/greetd/config.toml) is left alone.
+[terminal]
+vt = 7
+# Do not take the screen at boot: Ctrl+Alt+F7 goes there.
+switch = false
+
+[general]
+service = "modern-login"
+# Its own "already started since boot" note. greetd's default, /run/greetd.run,
+# is the one the first greetd looks at before autologin: sharing it, a visit to
+# console 7 during boot cancels the autologin.
+runfile = "/run/greetd-modern.run"
+
+[default_session]
+command = "agreety --cmd /opt/modern-shell/session/modern-session"
+user = "greeter"
+# greetd's plain stack for the login prompt. Unsaid, greetd uses greetd-greeter
+# where it exists, and the first login screen's extras are not ours to run.
+service = "greetd"

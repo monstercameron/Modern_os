@@ -1,0 +1,4 @@
+#%PAM-1.0
+# The fallback lock screen's own copy, so it does not depend on the other folder.
+auth required pam_unix.so
+account required pam_unix.so

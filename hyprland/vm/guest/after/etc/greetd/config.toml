@@ -1,0 +1,12 @@
+[terminal]
+vt = 1
+
+# Shown after logging out (Super+Backspace): a text login on the VM screen.
+[default_session]
+command = "agreety --cmd /usr/local/bin/vm-session"
+user = "greeter"
+
+# Autologin at boot.
+[initial_session]
+command = "/usr/local/bin/vm-session"
+user = "dev"

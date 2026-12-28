@@ -1,0 +1,43 @@
+--- a/src/managers/input/InputManager.cpp
++++ b/src/managers/input/InputManager.cpp
+@@ -278,7 +278,8 @@
+         if (FOLLOWMOUSE == 1 && m_lastCursorMovement.getSeconds() < 0.5)
+             m_mousePosDelta += MOUSECOORDSFLOORED.distance(m_lastCursorPosFloored);
+         else
+-            m_mousePosDelta = 0;
++            // The first movement after a rest enters a window as any other does.
++            m_mousePosDelta = FOLLOWMOUSE == 1 && !*PMOUSEREFOCUS ? MOUSECOORDSFLOORED.distance(m_lastCursorPosFloored) : 0;
+ 
+         m_foundSurfaceToFocus.reset();
+         m_foundLSToFocus.reset();
+@@ -584,6 +585,11 @@
+         }
+     }
+ 
++    // Off every window, the last one is forgotten, so that coming back to it is
++    // entering it again.
++    if (!pFoundWindow && !pointerOnly && !*PMOUSEREFOCUS)
++        m_lastMouseFocus.reset();
++
+     if (!foundSurface) {
+         if (!m_emptyFocusCursorSet) {
+             g_pHyprRenderer->setCursorFromName("left_ptr");
+@@ -690,11 +696,17 @@
+ 
+                             if (refocus || !hasNoFollowMouse)
+                                 Desktop::focusState()->rawWindowFocus(pFoundWindow, FOCUS_REASON, foundSurface);
+-                        }
++                        } else if (!*PMOUSEREFOCUS)
++                            // It came under a still pointer: not entered until the pointer moves.
++                            m_lastMouseFocus = lastFocus;
+                     } else
+                         Desktop::focusState()->rawSurfaceFocus(foundSurface, pFoundWindow);
+                 }
+             }
++
++            // Focus given from the keyboard does not take the pointer with it.
++            if (!*PMOUSEREFOCUS && forcedFocus && forcedFocus == pFoundWindow)
++                m_lastMouseFocus = lastFocus;
+         }
+ 
+         if (g_pSeatManager->m_state.keyboardFocus == nullptr)

@@ -1,0 +1,14 @@
+--- a/src/managers/screenshare/ScreenshareSession.cpp
++++ b/src/managers/screenshare/ScreenshareSession.cpp
+@@ -190,6 +190,11 @@
+ 
+ void CScreenshareSession::screenshareEvents(bool startSharing) {
+     m_stale = !startSharing;
++    // On the way out the sessions are destroyed after the event socket is gone.
++    if (!IPC::Socket2::sock()) {
++        m_sharing = startSharing;
++        return;
++    }
+     if (startSharing && !m_sharing) {
+         m_sharing = true;
+         IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("1,{}", m_type)});

@@ -1,0 +1,66 @@
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -503,6 +503,15 @@
+         windows.emplace_back(w);
+     }
+ 
++    // Floating windows tagged "below" have dropped behind the tiles.
++    const auto IS_BELOW = [](const PHLWINDOWREF& w) { return w->isFloating() && !(w->m_state & WINDOW_STATE_PINNED) && w->m_ruleApplicator->m_tagKeeper.isTagged("below"); };
++    for (auto& w : windows) {
++        if (!IS_BELOW(w) || SPECIAL != w->onSpecialWorkspace() || (SPECIAL && w->m_monitor != pWorkspace->m_monitor))
++            continue;
++        // The reference is kept: the tiled passes look at every one of them.
++        renderWindow(ctx, w.lock(), pMonitor, w->presentation().renderPresentation(mode), time, true, RENDER_PASS_ALL);
++    }
++
+     // Non-floating main
+     for (auto& w : windows) {
+         if (w->isFloating())
+@@ -557,7 +566,7 @@
+         if (!w)
+             continue;
+ 
+-        if (!w->isFloating() || (w->m_state & WINDOW_STATE_PINNED))
++        if (!w->isFloating() || (w->m_state & WINDOW_STATE_PINNED) || IS_BELOW(w))
+             continue;
+ 
+         // some things may force us to ignore the special/not special disparity
+--- a/src/desktop/state/ViewHitTester.cpp
++++ b/src/desktop/state/ViewHitTester.cpp
+@@ -78,8 +78,12 @@
+     }
+ 
+     auto windowForWorkspace = [&](bool special) -> PHLWINDOW {
+-        auto floating = [&](bool aboveFullscreen) -> PHLWINDOW {
++        // `below`: the floating windows tagged as dropped behind the tiles.
++        auto floating = [&](bool aboveFullscreen, bool below = false) -> PHLWINDOW {
+             for (auto const& w : WINDOWS | std::views::reverse) {
++                if (w->isFloating() && w->mapped() && w->m_ruleApplicator->m_tagKeeper.isTagged("below") != below)
++                    continue;
++
+                 if (special && !w->onSpecialWorkspace()) // because special floating may creep up into regular
+                     continue;
+ 
+@@ -140,8 +144,10 @@
+                 return found;
+         }
+ 
+-        if (properties & FLOATING_ONLY)
+-            return floating(false);
++        if (properties & FLOATING_ONLY) {
++            const auto found = floating(false);
++            return found ? found : floating(false, true);
++        }
+ 
+         const auto PWORKSPACE = workspace ? workspace : special ? PMONITOR->m_activeSpecialWorkspace : PMONITOR->m_activeWorkspace;
+ 
+@@ -246,7 +252,8 @@
+             }
+         }
+ 
+-        return nullptr;
++        // Nothing over them here: the ones behind the tiles show.
++        return properties & ALLOW_FLOATING ? floating(false, true) : nullptr;
+     };
+ 
+     if (workspace)

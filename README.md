@@ -155,6 +155,7 @@ src/
   hooks/        useDesktopKeymap, useMotion, useGridNavigation, useWindowManager
   utils/        eventBus, geometry, focus, spatialNav
 docs/           this project's GitHub Pages site and the published demo
+hyprland/       the same desktop as a real Hyprland and Quickshell shell (work in progress)
 ```
 
 Deeper notes live in [`docs/`](docs/). The feature roadmap is in [`wants.md`](wants.md).

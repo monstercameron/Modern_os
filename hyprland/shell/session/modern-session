@@ -1,0 +1,35 @@
+#!/bin/sh
+# Our desktop as a login session, run by the greeter (see ../LOGIN.md).
+dir=$(dirname "$(readlink -f "$0")")
+shell=$(dirname "$dir")
+
+# One Hyprland per user: two would share the session bus and fight over it.
+if pgrep -u "$(id -u)" -x Hyprland >/dev/null; then
+    echo "You already have a Hyprland session running. Log out of it first." >&2
+    sleep 6
+    exit 1
+fi
+
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland
+
+# Our patched Hyprland beside the package's, when it has been built; the
+# window-frame plugin is built for whichever one runs.
+patched=/opt/modern-hyprland
+plugin=${XDG_CACHE_HOME:-$HOME/.cache}/modern-shell
+if [ -x "$patched/bin/Hyprland" ] && [ ! -e "$HOME/.use-stock-hyprland" ]; then
+    plugin=$plugin/patched
+    export PKG_CONFIG_PATH="$patched/share/pkgconfig"
+    hyprland=$patched/bin/Hyprland
+else
+    hyprland=$(command -v Hyprland)
+fi
+export MODERN_PLUGIN="$plugin/modern.so"
+"$dir/build-fallback.sh"
+make -C "$shell/plugin" OUT="$plugin" 2>&1 | systemd-cat -t modern-plugin
+unset PKG_CONFIG_PATH
+
+systemd-cat -t modern-session start-hyprland --path "$hyprland" -- -c "$shell/hyprland.lua"
+
+# Leave nothing behind for the next desktop.
+"$dir/portal.sh" off >/dev/null 2>&1
+systemctl --user unset-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP

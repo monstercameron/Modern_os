@@ -1,0 +1,10 @@
+#%PAM-1.0
+# greetd's own stack, plus unlocking a login keyring when one exists. Without
+# the guard a password login would create one on a computer that keeps its
+# secrets in a passwordless keyring.
+auth      include  greetd
+auth      [success=ignore ignore=ignore default=1]  pam_exec.so quiet quiet_log /bin/sh -c [PATH=/usr/bin; test -n "$PAM_USER" && home=$(getent passwd "$PAM_USER" | cut -d: -f6) && test -f "$home/.local/share/keyrings/login.keyring"]
+-auth     optional pam_gnome_keyring.so
+account   include  greetd
+session   include  greetd
+-session  optional pam_gnome_keyring.so auto_start

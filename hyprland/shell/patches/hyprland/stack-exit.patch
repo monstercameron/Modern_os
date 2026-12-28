@@ -1,0 +1,21 @@
+--- a/src/desktop/view/Group.cpp
++++ b/src/desktop/view/Group.cpp
+@@ -2,6 +2,7 @@
+ #include "window/Window.hpp"
+ #include "window/WindowGroupMembership.hpp"
+ #include "window/WindowPresentation.hpp"
++#include "../../Compositor.hpp"
+ 
+ #include "../../render/decorations/CHyprGroupBarDecoration.hpp"
+ #include "../../layout/target/WindowGroupTarget.hpp"
+@@ -85,7 +86,9 @@
+ }
+ 
+ CGroup::~CGroup() {
+-    if (m_target->space())
++    // On the way out windows are destroyed without being unmapped, so a stack is
++    // then made of windows already gone: there is nothing to hand back to a layout.
++    if (!g_pCompositor->m_isShuttingDown && m_target->space())
+         m_target->assignToSpace(nullptr);
+     std::erase_if(groups(), [this](const auto& e) { return !e || e == m_self; });
+ }
