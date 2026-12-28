@@ -8,6 +8,34 @@ Status: `matches` · `built` (works, not compared) · `differs` · `missing` ·
 
 Ctrl+Shift in the demo is Super here.
 
+## In a VM window, without a GPU (28 Dec)
+
+- Drawn in software, so the two endless movers are held back
+  (`services/Pace.qml`, set by `keep-running.sh`): status lights breathe in
+  steps of 160 ms, live pictures of windows are taken every 400 ms. With a GPU
+  both move as the prototype's do; that path was not run here.
+- At 2304x1440 transitions start within 35 ms and then draw a frame every 13 to
+  27 ms (worst 64 ms, leaving a snapshot); an app's window is up 140 to 330 ms
+  after Enter (`../soak/frames-final.txt`, `../tools/frames.py`). Fewer pixels
+  draw faster.
+- At rest: the start screen takes about 3 of 8 cores (its tiles keep turning;
+  it was 6), a snapshot tile about 1 (was 5), a desktop of terminals next to
+  none. The shell starts only `df` and `nmcli`, once a minute each.
+- The snapshot tile opened 64 times out of 64 by button, picture, keyboard and
+  menu with all eight cores busy (`../tools/open50.py`).
+- Sizes checked: 1100x700 to 2304x1440, resized with things on screen.
+
+Left for later, outside the demo:
+
+- Battery: the start screen's cost above; memory (shell 670 to 1050 MB,
+  Hyprland 300, much of it software-drawing buffers); not measured on a GPU.
+- Crashes on leaving the session: two causes are patched
+  (`screenshare-exit`, `stack-exit`); `stack-exit` was not reproduced after the
+  patch and is not in the packed build (`vm/cache`) yet.
+- Installing on the laptop: see `README.md` and `LOGIN.md`.
+- Each new window halves the focused tile, as in the prototype, so from about
+  ten on a small screen the newest are slivers.
+
 ## Patched Hyprland
 
 Live scaled small windows, floating windows behind the tiles, the even split and

@@ -407,7 +407,7 @@ AppFrame {
                         Rectangle {
                             anchors.fill: parent
                             visible: over.hovered
-                            color: "#f8fafc"
+                            color: Theme.surfaceAlt
                         }
                         Rectangle {
                             anchors.bottom: parent.bottom

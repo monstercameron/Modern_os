@@ -17,6 +17,11 @@ quick=0
 # systemd-cat becomes the command, so the exit status is still the shell's.
 log=
 systemd-cat -t modern-shell true 2>/dev/null && log="systemd-cat -t modern-shell"
+# Drawn on the processor (a VM window, say)? Then what moves endlessly on screen
+# is held to a few frames a second (services/Pace.qml).
+for p in $(pgrep -x Hyprland); do
+    grep -qs llvmpipe /proc/"$p"/task/*/comm && export MODERN_SOFTWARE=1
+done
 while :; do
     began=$(date +%s)
     # (not holding the lock itself: apps it starts would keep it after us)

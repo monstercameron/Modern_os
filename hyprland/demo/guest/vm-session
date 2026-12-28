@@ -1,0 +1,15 @@
+#!/bin/sh
+# The demo's session: the frozen shell copied to /mnt/shell, the patched
+# Hyprland, and the screen kept at the window's size. No reload watcher.
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland
+export XCURSOR_THEME=Adwaita XCURSOR_SIZE=24
+patched=/opt/modern-hyprland
+plugin=${XDG_CACHE_HOME:-$HOME/.cache}/modern-shell/patched
+export PKG_CONFIG_PATH="$patched/share/pkgconfig" MODERN_PLUGIN="$plugin/modern.so"
+make -C /mnt/shell/plugin OUT="$plugin" 2>&1 | systemd-cat -t vm-plugin
+unset PKG_CONFIG_PATH
+pkill -x display-follow 2>/dev/null
+display-follow &
+follower=$!
+systemd-cat -t vm-session start-hyprland --path "$patched/bin/Hyprland" -- -c /mnt/shell/hyprland.lua
+kill "$follower"

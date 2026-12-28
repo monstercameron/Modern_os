@@ -34,7 +34,10 @@ Sheet {
             left: "←",
             right: "→",
             up: "↑",
-            down: "↓"
+            down: "↓",
+            "switch:on:Lid Switch": "Lid closed",
+            XF86PowerOff: "Power button",
+            Print: "Print"
         })
 
     function modifiers(mask) {

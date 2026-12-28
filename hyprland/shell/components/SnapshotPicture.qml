@@ -142,7 +142,15 @@ Rectangle {
                 width: parent.width
                 height: pane.small ? pane.height : (pane.window?.size[1] ?? 0) * root.ky
                 captureSource: pane.nested ? null : pane.toplevel?.wayland ?? null
-                live: true
+                live: !Pace.software
+            }
+
+            // Without a GPU, a picture a few times a second.
+            Timer {
+                interval: 400
+                repeat: true
+                running: Pace.software && root.visible && root.pulsing && !pane.nested && view.hasContent
+                onTriggered: view.captureFrame()
             }
 
             Timer {

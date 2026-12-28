@@ -46,6 +46,11 @@ PanelWindow {
         regions: hits.instances
     }
 
+    // Pictures taken one at a time need the screen to draw for each.
+    CapturePulse {
+        on: Pace.software && root.shown && !FocusView.scaled
+    }
+
     Variants {
         id: hits
         model: root.ring.map(address => root.places[address]?.slot).filter(slot => !!slot).map(slot => ({
@@ -180,7 +185,15 @@ PanelWindow {
                 width: parent.width - 2 * picture.edge
                 height: parent.height - 2 * picture.edge - picture.bar
                 captureSource: FocusView.scaled ? null : tile.toplevel?.wayland ?? null
-                live: true
+                live: !Pace.software
+            }
+
+            // Without a GPU, a picture a few times a second.
+            Timer {
+                interval: 400
+                repeat: true
+                running: Pace.software && root.shown && !FocusView.scaled && view.hasContent
+                onTriggered: view.captureFrame()
             }
 
             // Until the first picture: the app's glyph, as the loading face has it.

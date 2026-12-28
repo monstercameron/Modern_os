@@ -4,7 +4,8 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Processor, memory, disk and the network route, read from the kernel.
+// Processor, memory, disk and the network route. The kernel's own files are read
+// in place; a program is started only for what they cannot say.
 Singleton {
     id: root
 
@@ -22,64 +23,110 @@ Singleton {
 
     property var previous: null
 
-    readonly property string script: "head -n1 /proc/stat; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo;"
-        + " df -kP / | tail -n1 | awk '{print \"Disk:\", $2, $4}'; awk '{print \"Uptime:\", $1}' /proc/uptime;"
-        + " i=$(awk '$2==\"00000000\"{print $1; exit}' /proc/net/route);"
-        + " [ -n \"$i\" ] && { [ -d \"/sys/class/net/$i/wireless\" ] && echo \"Net: wifi $i\" || echo \"Net: wired $i\";"
-        // The connection's name, where NetworkManager runs: usually the Wi-Fi network.
-        + " n=$(nmcli -g GENERAL.CONNECTION device show \"$i\" 2>/dev/null) && echo \"Name: $n\"; }; true"
-
-    function apply(text) {
-        const values = {};
-        let route = ["", ""];
-        let name = "";
-        for (const line of text.split("\n")) {
-            if (line.startsWith("Name: ")) {
-                name = line.slice(6).trim();
-                continue;
-            }
-            const parts = line.trim().split(/\s+/);
-            if (parts[0] === "cpu") {
-                const times = parts.slice(1, 9).map(Number);
-                const idle = times[3] + times[4];
-                const total = times.reduce((sum, n) => sum + n, 0);
-                if (previous && total > previous.total)
-                    cpu = 1 - (idle - previous.idle) / (total - previous.total);
-                previous = {
-                    idle: idle,
-                    total: total
-                };
-            } else if (parts[0] === "Net:") {
-                route = [parts[1], parts[2]];
-            } else if (parts[0] === "Disk:") {
-                diskFree = Number(parts[2]) / 1048576;
-                disk = 1 - Number(parts[2]) / Number(parts[1]);
-            } else {
-                values[parts[0]] = Number(parts[1]);
-            }
-        }
-        memoryTotal = values["MemTotal:"] / 1048576;
-        memoryUsed = (values["MemTotal:"] - values["MemAvailable:"]) / 1048576;
-        memory = memoryTotal > 0 ? memoryUsed / memoryTotal : 0;
-        uptime = values["Uptime:"] ?? 0;
-        link = route[0];
-        iface = route[1];
-        connection = name;
+    onIfaceChanged: {
+        connection = "";
+        if (iface)
+            name.running = true;
     }
 
-    Process {
-        id: query
-        command: ["sh", "-c", root.script]
-        stdout: StdioCollector {
-            onStreamFinished: root.apply(text)
+    FileView {
+        id: processor
+        path: "/proc/stat"
+        onLoaded: {
+            const times = text().split("\n")[0].trim().split(/\s+/).slice(1, 9).map(Number);
+            const idle = times[3] + times[4];
+            const total = times.reduce((sum, n) => sum + n, 0);
+            if (root.previous && total > root.previous.total)
+                root.cpu = 1 - (idle - root.previous.idle) / (total - root.previous.total);
+            root.previous = {
+                idle: idle,
+                total: total
+            };
         }
+    }
+
+    FileView {
+        id: meminfo
+        path: "/proc/meminfo"
+        onLoaded: {
+            const kib = key => Number(text().match(new RegExp("^" + key + ":\\s+(\\d+)", "m"))?.[1] ?? 0);
+            const total = kib("MemTotal");
+            const used = total - kib("MemAvailable");
+            root.memoryTotal = total / 1048576;
+            root.memoryUsed = used / 1048576;
+            root.memory = total > 0 ? used / total : 0;
+        }
+    }
+
+    FileView {
+        id: clock
+        path: "/proc/uptime"
+        onLoaded: root.uptime = Number(text().split(" ")[0])
+    }
+
+    FileView {
+        id: routes
+        path: "/proc/net/route"
+        onLoaded: {
+            const carried = text().split("\n").map(line => line.split(/\s+/)).find(field => field[1] === "00000000");
+            const via = carried?.[0] ?? "";
+            if (via)
+                radios.reload();
+            root.link = !via ? "" : radios.text().includes(via + ":") ? "wifi" : "wired";
+            root.iface = via;
+        }
+    }
+
+    // The wireless interfaces; absent where there is no radio at all.
+    FileView {
+        id: radios
+        path: "/proc/net/wireless"
+        blockLoading: true
+        printErrors: false
     }
 
     Timer {
         interval: 2000
         running: true
         repeat: true
+        onTriggered: {
+            processor.reload();
+            meminfo.reload();
+            clock.reload();
+            routes.reload();
+        }
+    }
+
+    Process {
+        id: room
+        command: ["df", "-kP", "/"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const field = text.trim().split("\n").pop().split(/\s+/);
+                root.diskFree = Number(field[3]) / 1048576;
+                root.disk = 1 - Number(field[3]) / Number(field[1]);
+            }
+        }
+    }
+
+    // The connection's name, where NetworkManager runs: usually the Wi-Fi network.
+    Process {
+        id: name
+        command: ["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", root.iface]
+        stdout: StdioCollector {
+            onStreamFinished: root.connection = text.trim()
+        }
+    }
+
+    Timer {
+        interval: 60000
+        running: true
+        repeat: true
         triggeredOnStart: true
-        onTriggered: query.running = true
+        onTriggered: {
+            room.running = true;
+            if (root.iface)
+                name.running = true;
+        }
     }
 }

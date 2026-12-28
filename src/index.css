@@ -182,6 +182,7 @@
   background-color: var(--theme-surface) !important;
 }
 
+[data-app-surface] .hover\:bg-slate-50:hover,
 [data-app-surface] .bg-slate-100,
 [data-app-surface] .bg-slate-200,
 [data-app-surface] .bg-gray-100,

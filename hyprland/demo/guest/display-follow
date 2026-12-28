@@ -1,0 +1,18 @@
+#!/bin/sh
+# Keeps the guest's screen sharp in a QEMU window on a scaled laptop screen.
+# QEMU reports the window's size in the laptop's logical pixels; the guest
+# renders that many times the laptop's scale, and scales itself by the same, so
+# one guest pixel is one screen pixel. The scale is in /var/lib/demo/scale.
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+last=
+while sleep 0.4; do
+    pref=$(head -n1 /sys/class/drm/card*-Virtual-1/modes 2>/dev/null)
+    scale=$(cat /var/lib/demo/scale 2>/dev/null || echo 1)
+    [ -n "$pref" ] && [ "$pref $scale" != "$last" ] || continue
+    export HYPRLAND_INSTANCE_SIGNATURE="$(ls -t "$XDG_RUNTIME_DIR/hypr" 2>/dev/null | head -n1)"
+    # Widths in fours, so that the scaled size comes out in whole pixels.
+    mode=$(echo "$pref $scale" | awk '{split($1, p, "x"); w = int(p[1] / 4) * 4; h = int(p[2] / 4) * 4;
+        printf "%dx%d@60", w * $2, h * $2}')
+    out=$(hyprctl eval "hl.monitor({ output = 'Virtual-1', mode = '$mode', position = 'auto', scale = $scale })" 2>/dev/null)
+    [ "$out" = ok ] && last="$pref $scale"
+done

@@ -44,6 +44,10 @@ has placed lasts as long as the Hyprland session, in `$XDG_RUNTIME_DIR`.
 tiling, focus views and snapshot tiles are reopened when the desktop starts with
 nothing on it. Settings, Data & Storage, "Clear Saved Session" forgets it.
 
+**Without a GPU** (a VM window), `keep-running.sh` sees Hyprland drawing with
+llvmpipe and sets `MODERN_SOFTWARE`; `services/Pace.qml` and the live pictures
+then move a few times a second instead of every frame.
+
 **Placing from the start screen** drags an unseen window of the shell's own
 (`modern-placing`, kept on a special workspace) so that tiles move aside; the
 app that opens takes its place.
@@ -96,9 +100,10 @@ square corners where an app meets its frame, and focus that follows the pointer
 as the prototype's does. Without them the shell still runs, with the
 differences `PARITY.md` lists under "stock Hyprland".
 
-Two of them are fixes for crashes, which stock Hyprland still has: it can fall
+Three of them are fixes for crashes, which stock Hyprland still has: it can fall
 over on the way out while something is being captured
-(`screenshare-exit.patch`), and it disconnects a program that asks to capture a
+(`screenshare-exit.patch`) or while windows are stacked (`stack-exit.patch`),
+and it disconnects a program that asks to capture a
 window or screen that has just gone (`gone-capture-source.patch`). The shell
 asks that when a window closes inside a snapshot tile being drawn; on stock
 Hyprland it is then started again.

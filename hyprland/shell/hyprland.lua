@@ -473,6 +473,17 @@ function modern.float(address)
     float_centred(window)
 end
 
+-- Where the snap picker's cell lies on a screen.
+local function share(area, cell)
+    local half_w, half_h = math.floor(area.w / 2), math.floor(area.h / 2)
+    local x, y, w, h = area.x, area.y, area.w, area.h
+    if cell == "left" or cell == "tl" or cell == "bl" then w = half_w end
+    if cell == "right" or cell == "tr" or cell == "br" then x, w = area.x + half_w, area.w - half_w end
+    if cell == "top" or cell == "tl" or cell == "tr" then h = half_h end
+    if cell == "bottom" or cell == "bl" or cell == "br" then y, h = area.y + half_h, area.h - half_h end
+    return x, y, w, h
+end
+
 -- The snap picker's nine shares of the screen.
 function modern.snap(address, cell)
     local window = target(address)
@@ -485,16 +496,50 @@ function modern.snap(address, cell)
     detach(window)
     release(window)
     if not window.floating then run(d.window.float({ action = "enable", window = window })) end
-    local area = usable_area(window.monitor)
-    local half_w, half_h = math.floor(area.w / 2), math.floor(area.h / 2)
-    local x, y, w, h = area.x, area.y, area.w, area.h
-    if cell == "left" or cell == "tl" or cell == "bl" then w = half_w end
-    if cell == "right" or cell == "tr" or cell == "br" then x, w = area.x + half_w, area.w - half_w end
-    if cell == "top" or cell == "tl" or cell == "tr" then h = half_h end
-    if cell == "bottom" or cell == "bl" or cell == "br" then y, h = area.y + half_h, area.h - half_h end
-    place_frame(window, x, y, w, h)
+    place_frame(window, share(usable_area(window.monitor), cell))
     run(d.window.alter_zorder({ mode = "top", window = window }))
 end
+
+-- A screen that changes size (the VM's window resized) takes its floating
+-- windows with it, as the prototype's viewport does: a snapped one keeps its
+-- share, one wholly on screen stays so, one hung off an edge stays in reach.
+local screens = {}
+
+local function fitted(frame, from, to)
+    for _, cell in ipairs({ "left", "right", "top", "bottom", "tl", "tr", "bl", "br" }) do
+        local x, y, w, h = share(from, cell)
+        if math.abs(frame.x - x) <= 2 and math.abs(frame.y - y) <= 2 and math.abs(frame.w - w) <= 2 and math.abs(frame.h - h) <= 2 then
+            return share(to, cell)
+        end
+    end
+    local x, y, w, h = frame.x - from.x + to.x, frame.y - from.y + to.y, frame.w, frame.h
+    if frame.x >= from.x and frame.y >= from.y and frame.x + frame.w <= from.x + from.w and frame.y + frame.h <= from.y + from.h then
+        w, h = math.min(w, to.w), math.min(h, to.h)
+        return math.max(to.x, math.min(x, to.x + to.w - w)), math.max(to.y, math.min(y, to.y + to.h - h)), w, h
+    end
+    return math.max(to.x + 32 - w, math.min(x, to.x + to.w - 32)), math.max(to.y, math.min(y, to.y + to.h - 32)), w, h
+end
+
+local function refit_screens()
+    for _, monitor in ipairs(hl.get_monitors()) do
+        local from, to = screens[monitor.name], usable_area(monitor)
+        screens[monitor.name] = to
+        if from and (from.w ~= to.w or from.h ~= to.h) then
+            -- Hyprland says nothing of a mode change, and the shell has to read
+            -- the new size before it lays the focus view out again.
+            tell("screens")
+            for _, window in ipairs(hl.get_windows()) do
+                if window.monitor and window.monitor.name == monitor.name and window.floating and not maximized(window) and not seats[window.address] then
+                    place_frame(window, fitted(frame_of(window), from, to))
+                end
+            end
+        end
+    end
+end
+
+refit_screens()
+hl.on("monitor.layout_changed", refit_screens)
+hl.on("monitor.added", refit_screens)
 
 -- Where a window was before a drag, for Esc to put it back.
 local remembered = {}

@@ -240,6 +240,15 @@ Singleton {
             run(id, now);
     }
 
+    // The disk is asked of a program, which has not answered yet at that point.
+    Connections {
+        target: Stats
+
+        function onDiskChanged() {
+            root.run("disk", Date.now());
+        }
+    }
+
     Timer {
         interval: 1100
         repeat: true

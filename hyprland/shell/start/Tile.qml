@@ -603,21 +603,9 @@ Item {
             radius: 3
             color: face.item?.feed?.status === "alert" ? Theme.danger : Theme.success
 
-            SequentialAnimation on opacity {
-                running: Ui.startOpen && face.item?.feed?.status !== "ok"
-                loops: Animation.Infinite
-
-                NumberAnimation {
-                    to: 0.35
-                    duration: face.item?.feed?.status === "alert" ? 450 : 1100
-                    easing.type: Easing.InOutQuad
-                }
-                NumberAnimation {
-                    to: 1
-                    duration: face.item?.feed?.status === "alert" ? 450 : 1100
-                    easing.type: Easing.InOutQuad
-                }
-            }
+            // It breathes, as the prototype's does.
+            opacity: visible && Ui.startOpen && face.item?.feed?.status !== "ok"
+                ? Pace.breathe(face.item?.feed?.status === "alert" ? 900 : 2200, 0.35) : 1
         }
 
         Rectangle {
